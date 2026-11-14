@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Campus Navigation",
+    "name": "Campus Nav",
     "slug": "campus-nav",
     "version": "0.5.0",
     "orientation": "portrait",
@@ -17,7 +17,7 @@
     "android": {
       "package": "tz.campusnav.app",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#046c2f",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
