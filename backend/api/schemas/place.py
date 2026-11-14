@@ -29,6 +29,9 @@ class PlaceSummary(BaseModel):
     location: LatLon
     is_landmark: bool = False
     primary_photo_url: str | None = None
+    # First ~160 characters of the public description (the one written in
+    # the admin site), for cards. The full text is on PlaceDetail.
+    description_preview: str | None = None
 
 
 class PlaceDetail(BaseModel):
@@ -70,4 +73,3 @@ class PlaceListParams(BaseModel):
     lon: float | None = Field(None, ge=-180, le=180)
     radius_m: float = Field(500, gt=0, le=5000)
     limit: int = Field(50, gt=0, le=2000)
-

@@ -1,3 +1,4 @@
+
 // Walking Mode screen.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -436,7 +437,7 @@ export default function WalkingScreen() {
                 <MaterialIcons
                   name="my-location"
                   size={22}
-                  color={mode === 'indoor' ? COLORS.headerTextFaint : COLORS.headerText}
+                  color={mode === 'indoor' ? COLORS.barTextFaint : COLORS.barText}
                 />
               </TouchableOpacity>
               <TouchableOpacity
@@ -445,7 +446,7 @@ export default function WalkingScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={t('chat.titleWalk')}
               >
-                <MaterialIcons name={ICONS.chat} size={22} color={COLORS.headerText} />
+                <MaterialIcons name={ICONS.chat} size={22} color={COLORS.barText} />
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setReportOpen(true)}
@@ -456,7 +457,7 @@ export default function WalkingScreen() {
                 <MaterialIcons
                   name={ICONS.report}
                   size={22}
-                  color={COLORS.headerText}
+                  color={COLORS.barText}
                 />
               </TouchableOpacity>
             </View>

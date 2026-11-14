@@ -1,3 +1,4 @@
+
 {
   "common": {
     "loading": "Inapakia…",
@@ -24,7 +25,9 @@
     "nearbyTitle": "Karibu nami",
     "emptyHint": "Tafuta mahali au vinjari kwa aina hapa chini.",
     "exploreTitle": "Vinjari",
-    "exploreDescription": "Angalia majengo, chakula, na huduma"
+    "exploreDescription": "Angalia majengo, chakula, na huduma",
+    "placesTitle": "Maeneo",
+    "exploreAllPlaces": "Vinjari maeneo yote"
   },
   "start": {
     "title": "Unaanza kutoka wapi?",
@@ -143,6 +146,9 @@
     "next": "Endelea",
     "timetableTitle": "Ratiba yako",
     "timetableBody": "Chagua programu na mwaka wako ili kuona vipindi vyako na kupata maelekezo kwa kila ukumbi."
+  },
+  "tabs": {
+    "home": "Nyumbani"
   },
   "report": {
     "title": "Ripoti tatizo",
@@ -284,4 +290,5 @@
     "number": "Ghorofa ya {n}"
   }
 }
+
 

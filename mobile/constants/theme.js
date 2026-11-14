@@ -1,3 +1,4 @@
+
 // Shared colours, spacing, and typography.
 //
 // Every colour in the app pulls from here. The contrast ratio between
@@ -8,16 +9,19 @@
 
 // ---------------------------------------------------------------------------
 // THE PALETTE — change the look of the whole app from these few lines.
-// Deep green + light grey-blue screen background.
+// Deep green + a very light, slightly warm white screen background.
 // ---------------------------------------------------------------------------
+import { Platform } from 'react-native';
+
+const IS_WEB = Platform.OS === 'web';
+
 const BRAND = {
   // Buttons, links, selected chips, the route line, the header title.
   primary: '#046c2f',
   primaryDark: '#03501f',
 
   // The screen background behind the cards (home, Explore, Settings...).
-  // This is the same colour the indoor map uses.
-  canvas: '#f1f5f9',
+  canvas: '#fafbf6',
 
   // Cards, sheets, the search bar, input fields. A very slightly warm white.
   card: '#fffefb',
@@ -46,6 +50,15 @@ export const COLORS = {
   headerText: '#ffffff', // 6.6:1 on the green
   headerTextFaint: '#a9d3b6', // disabled header icons (4.0:1 on the green)
   headerAccent: '#fcd34d', // the filled favourite heart on the green (4.6:1)
+
+  // The bar at the top of each SCREEN (title, back arrow, buttons).
+  // Phone app: the green bar above. Web: the browser's own top bar is
+  // already green (see utils/webHead.js), so the bar inside the page is
+  // white with dark text and the green is not doubled up.
+  barBackground: IS_WEB ? BRAND.card : BRAND.primary,
+  barText: IS_WEB ? BRAND.text : '#ffffff',
+  barTextFaint: IS_WEB ? '#8a948d' : '#a9d3b6',
+  barAccent: IS_WEB ? '#b91c1c' : '#fcd34d', // the filled favourite heart
 
   // Body text. 16.8:1 on white — well above AA.
   text: BRAND.text,

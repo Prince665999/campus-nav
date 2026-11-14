@@ -1,3 +1,4 @@
+
 // Home screen.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -10,14 +11,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Link, router, Stack } from 'expo-router';
+import { router } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import { SearchBar } from '@/components/SearchBar';
 import { PlaceCard } from '@/components/PlaceCard';
 import { CategoryChips } from '@/components/CategoryChips';
-import { FeatureCard } from '@/components/FeatureCard';
 import { RecentStrip } from '@/components/RecentStrip';
+import { PlacesGrid } from '@/components/PlacesGrid';
 import { NextClassBanner } from '@/components/NextClassBanner';
 import { FromChip } from '@/components/FromChip';
 import { StartingPointSheet } from '@/components/StartingPointSheet';
@@ -36,6 +37,7 @@ import {
   listFavorites,
 } from '@/services/api';
 import { getWeek } from '@/services/timetable';
+import { pickHomePlaces } from '@/utils/homePlaces';
 import { t } from '@/i18n';
 import { SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '@/constants/config';
 import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
@@ -51,6 +53,7 @@ export default function HomeScreen() {
   const [category, setCategory] = useState(null);
   const [categoryCounts, setCategoryCounts] = useState(null);
   const [results, setResults] = useState([]);
+  const [homePlaces, setHomePlaces] = useState([]);
   const [recents, setRecents] = useState([]);
   const [favorites, setFavorites] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -202,6 +205,24 @@ export default function HomeScreen() {
       cancelled = true;
     };
   }, [debouncedQuery, category]);
+
+  // The "Places" grid on the home screen: the landmarks first (like the
+  // featured strip on Explore), topped up to 6 with other places. Loaded
+  // once. If it fails the grid is hidden and only the button shows.
+  useEffect(() => {
+    let cancelled = false;
+    listPlaces({ kind: 'outdoor', limit: 2000 })
+      .then((data) => {
+        if (cancelled) return;
+        setHomePlaces(pickHomePlaces(data));
+      })
+      .catch(() => {
+        if (!cancelled) setHomePlaces([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const openPlace = useCallback((place) => {
     const id = place?.id ?? place?.place_id;
@@ -403,34 +424,8 @@ export default function HomeScreen() {
 
   const showSearchResults = isSearching;
 
-  const headerRight = useCallback(
-    () => (
-      <View style={styles.headerButtons}>
-        <TouchableOpacity
-          onPress={openTimetable}
-          style={styles.headerButton}
-          accessibilityRole="button"
-          accessibilityLabel={t('timetable.title')}
-        >
-          <MaterialIcons name="calendar-today" size={22} color={COLORS.headerText} />
-        </TouchableOpacity>
-        <Link href="/settings" asChild>
-          <TouchableOpacity
-            style={styles.headerButton}
-            accessibilityRole="button"
-            accessibilityLabel="Settings"
-          >
-            <MaterialIcons name={ICONS.settings} size={22} color={COLORS.headerText} />
-          </TouchableOpacity>
-        </Link>
-      </View>
-    ),
-    [openTimetable]
-  );
-
   return (
     <>
-      <Stack.Screen options={{ headerRight }} />
       <View style={styles.container}>
         <SearchBar
           value={query}
@@ -513,19 +508,16 @@ export default function HomeScreen() {
               />
             </View>
 
-            <View style={styles.featureRow}>
-              <FeatureCard
-                icon={ICONS.compass}
-                title={t('home.exploreTitle')}
-                description={t('home.exploreDescription')}
-                onPress={openExplore}
-              />
-            </View>
-
             <RecentStrip
               recents={recents}
               favorites={favorites}
               onPress={openPlace}
+            />
+
+            <PlacesGrid
+              places={homePlaces}
+              onPressPlace={openPlace}
+              onExploreAll={openExplore}
             />
           </ScrollView>
         )}
@@ -585,10 +577,6 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: SPACING.xl },
-  featureRow: {
-    paddingHorizontal: SPACING.md,
-    marginTop: SPACING.md,
-  },
   chipsWrapper: { marginTop: SPACING.sm },
   sectionTitle: {
     fontSize: FONT_SIZE.small,
@@ -598,14 +586,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     paddingHorizontal: SPACING.md,
     marginBottom: SPACING.sm,
-  },
-  headerButtons: { flexDirection: 'row', alignItems: 'center' },
-  headerButton: {
-    paddingHorizontal: 10,
-    minWidth: TOUCH.minWidth,
-    minHeight: TOUCH.minHeight,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   state: {
     paddingVertical: 40,
@@ -624,5 +604,6 @@ const styles = StyleSheet.create({
   },
   listContent: { paddingBottom: 32 },
 });
+
 
 

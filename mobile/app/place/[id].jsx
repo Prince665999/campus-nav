@@ -1,3 +1,4 @@
+
 // Place detail screen.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -325,7 +326,7 @@ export default function PlaceDetailScreen() {
               <MaterialIcons
                 name={favorited ? ICONS.favoriteFilled : ICONS.favoriteOutline}
                 size={22}
-                color={favorited ? COLORS.headerAccent : COLORS.headerText}
+                color={favorited ? COLORS.barAccent : COLORS.barText}
               />
             </TouchableOpacity>
           ),
@@ -598,4 +599,5 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 });
+
 

@@ -63,6 +63,24 @@ def _primary_photo_for(session, place_id):
     return media_service.url_for(row, "card")
 
 
+_PREVIEW_MAX_CHARS = 160
+
+
+def _description_preview(text):
+    """Short, single-paragraph version of the public description for cards.
+    None when there is no description. Cut on a word boundary with an
+    ellipsis when longer than _PREVIEW_MAX_CHARS."""
+    if not text:
+        return None
+    text = " ".join(text.split())
+    if not text:
+        return None
+    if len(text) <= _PREVIEW_MAX_CHARS:
+        return text
+    cut = text[:_PREVIEW_MAX_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:.-")
+    return cut + "…"
+
+
 def _to_summary(session, place: Place) -> PlaceSummary:
     return PlaceSummary(
         id=place.id,
@@ -79,6 +97,7 @@ def _to_summary(session, place: Place) -> PlaceSummary:
         location=LatLon(lat=place.lat, lon=place.lon),
         is_landmark=place.is_landmark,
         primary_photo_url=_primary_photo_for(session, place.id),
+        description_preview=_description_preview(place.description),
     )
 
 
@@ -301,4 +320,3 @@ def list_building_counts(session: Session) -> dict[str, int]:
         .all()
     )
     return {name: n for name, n in rows}
-

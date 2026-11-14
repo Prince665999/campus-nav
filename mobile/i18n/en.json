@@ -1,3 +1,4 @@
+
 {
   "common": {
     "loading": "Loading…",
@@ -24,7 +25,9 @@
     "nearbyTitle": "Near me",
     "emptyHint": "Search for a place or browse categories below.",
     "exploreTitle": "Explore",
-    "exploreDescription": "Browse buildings, food, and services"
+    "exploreDescription": "Browse buildings, food, and services",
+    "placesTitle": "Places",
+    "exploreAllPlaces": "Explore all places"
   },
   "start": {
     "title": "Where are you starting from?",
@@ -143,6 +146,9 @@
     "next": "Next",
     "timetableTitle": "Your timetable",
     "timetableBody": "Pick your program and year to see your classes and get directions to each venue."
+  },
+  "tabs": {
+    "home": "Home"
   },
   "report": {
     "title": "Report a problem",
@@ -284,4 +290,5 @@
     "number": "Floor {n}"
   }
 }
+
 

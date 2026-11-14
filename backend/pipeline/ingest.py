@@ -1,4 +1,3 @@
-
 """
 ingest.py
 
@@ -21,11 +20,12 @@ Uses campus_graph.py for parsing and graph building. Never edits the
 frozen file.
 """
 
+import os
 import re
 import sys
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, inspect as sa_inspect
 
 from backend.api.db.init_db import init_db
 from backend.api.db.session import session_scope
@@ -47,6 +47,241 @@ from backend.core.campus_graph import (
     haversine_m,
 )
 from backend.pipeline.validate_map import validate_map
+
+
+
+# ---------------------------------------------------------------------------
+# Sync helpers: keep hand-entered data, remove what left the map
+# ---------------------------------------------------------------------------
+#
+# The ingest only ever ADDED and UPDATED rows. When you changed the map
+# (redrew a path, moved or renamed a room, re-exported from JOSM and got
+# new node ids) the old rows stayed behind. That is where the duplicates
+# and the "route not found" errors came from, and why INGEST_REPLACE=true
+# looked necessary. But replace wiped the places table, and with it every
+# photo, description and category set in the admin site.
+#
+# Now every ingest is a SYNC:
+#   1. update / add everything that is in the map files (as before)
+#   2. remember which rows the map files produced ("seen")
+#   3. rows that are no longer in the map are removed. Before a place or
+#      area is removed, we look for the new row that replaced it (same
+#      name + building + floor close by, or the only thing within 5 m).
+#      If there is one, the OLD row is kept and re-pointed at the new map
+#      id, so its photos, description, categories and favourites stay.
+
+class _Seen:
+    """Which rows the map files produced during this run."""
+
+    def __init__(self):
+        self.places = set()
+        self.areas = set()
+        self.edges = set()
+        self.indoor_areas = set()
+        self.indoor_edges = set()
+
+
+# Safety brake: if a sync would remove more than this share of the
+# places, something is probably wrong (wrong map file, half-saved
+# export). The prune is skipped unless INGEST_FORCE_PRUNE=true.
+_PRUNE_MAX_SHARE = 0.5
+_PRUNE_MIN_ROWS = 10
+
+# How close a replaced place must be to its old row to count as the same.
+_ADOPT_SAME_NAME_M = 60.0
+_ADOPT_SAME_SPOT_M = 5.0
+
+
+def _norm(text):
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _is_blank(value):
+    return value is None or value is False or (isinstance(value, str) and value == "")
+
+
+def _merge_into_old(session, model, old, new):
+    """Keep the OLD row (so its photos and favourites stay attached) and
+    copy the NEW row's map data onto it. Blank values from the map never
+    erase hand-entered ones. The new row is deleted."""
+    skip = {"id", "created_at", "updated_at"}
+    values = {
+        a.key: getattr(new, a.key)
+        for a in sa_inspect(model).column_attrs
+        if a.key not in skip
+    }
+    session.delete(new)
+    session.flush()  # frees the unique osm_id before the old row takes it
+    for key, value in values.items():
+        if key in ("osm_id", "osm_type") or not _is_blank(value):
+            setattr(old, key, value)
+
+
+def _pick_adoptions(new_rows, stale_rows):
+    """Pair each new place with the stale place it replaced.
+    Returns a list of (old_row, new_row)."""
+    def key(r):
+        return (r.kind, _norm(r.name), _norm(r.building_name), str(r.level or ""))
+
+    def dist(a, b):
+        return haversine_m(a.lat, a.lon, b.lat, b.lon)
+
+    taken = set()
+    pairs = []
+    remaining = []
+
+    # Pass A: same name, same building, same floor, nearby.
+    for new in new_rows:
+        if new.category == QR_CATEGORY:
+            continue  # QR points hold no hand-entered data
+        cands = [
+            s for s in stale_rows
+            if s.id not in taken and key(s) == key(new)
+            and dist(s, new) <= _ADOPT_SAME_NAME_M
+        ]
+        if cands:
+            best = min(cands, key=lambda s: dist(s, new))
+            taken.add(best.id)
+            pairs.append((best, new))
+        else:
+            remaining.append(new)
+
+    # Pass B: renamed in the map. Accept only when it is unambiguous:
+    # exactly one old place at (almost) the same spot, same kind, same
+    # building and floor, and nobody else wants it.
+    cand_map = {}
+    for new in remaining:
+        cand_map[new.id] = [
+            s for s in stale_rows
+            if s.id not in taken and s.kind == new.kind
+            and _norm(s.building_name) == _norm(new.building_name)
+            and str(s.level or "") == str(new.level or "")
+            and dist(s, new) <= _ADOPT_SAME_SPOT_M
+        ]
+    claims = {}
+    for cands in cand_map.values():
+        for s in cands:
+            claims[s.id] = claims.get(s.id, 0) + 1
+    for new in remaining:
+        cands = cand_map[new.id]
+        if len(cands) == 1 and claims[cands[0].id] == 1:
+            pairs.append((cands[0], new))
+    return pairs
+
+
+def _sync_places(session, seen, before_ids, indoor_ran):
+    """Remove places that left the map, keeping the data of those that
+    were only re-numbered or renamed. Returns (adopted, removed)."""
+    session.flush()
+    new_ids = seen.places - before_ids
+    stale_ids = before_ids - seen.places
+    if not stale_ids:
+        return 0, 0
+
+    stale_rows = session.query(Place).filter(Place.osm_id.in_(stale_ids)).all()
+    if not indoor_ran:
+        # Indoor map file missing: do not treat indoor places as gone.
+        stale_rows = [r for r in stale_rows if r.kind == "outdoor"]
+    if not stale_rows:
+        return 0, 0
+
+    forced = os.environ.get("INGEST_FORCE_PRUNE", "false").lower() == "true"
+    if (
+        not forced
+        and len(before_ids) >= _PRUNE_MIN_ROWS
+        and len(stale_rows) / len(before_ids) > _PRUNE_MAX_SHARE
+    ):
+        print(
+            f"  WARNING: {len(stale_rows)} of {len(before_ids)} places are not in "
+            f"the map files. That is too many to be an edit, so nothing was "
+            f"removed. Check the map path. To remove them anyway, set "
+            f"INGEST_FORCE_PRUNE=true."
+        )
+        return 0, 0
+
+    new_rows = (
+        session.query(Place).filter(Place.osm_id.in_(new_ids)).all() if new_ids else []
+    )
+    if not indoor_ran:
+        new_rows = [r for r in new_rows if r.kind == "outdoor"]
+
+    pairs = _pick_adoptions(new_rows, stale_rows)
+    adopted_ids = set()
+    for old, new in pairs:
+        print(f"  kept data: {old.name!r} -> {new.name!r} (map id changed)")
+        adopted_ids.add(old.id)
+        _merge_into_old(session, Place, old, new)
+
+    gone = [r for r in stale_rows if r.id not in adopted_ids]
+    for row in gone:
+        print(f"  removed place no longer on the map: {row.name!r} ({row.kind})")
+        session.delete(row)
+    session.flush()
+    return len(pairs), len(gone)
+
+
+def _sync_areas(session, seen, before_ids):
+    """Same idea for outdoor areas (buildings): keep the description when
+    a building was redrawn with a new way id and the same name."""
+    session.flush()
+    new_ids = seen.areas - before_ids
+    stale_ids = before_ids - seen.areas
+    if not stale_ids:
+        return 0, 0
+    stale_rows = session.query(Area).filter(Area.osm_id.in_(stale_ids)).all()
+    new_rows = (
+        session.query(Area).filter(Area.osm_id.in_(new_ids)).all() if new_ids else []
+    )
+
+    by_name_new, by_name_old = {}, {}
+    for r in new_rows:
+        by_name_new.setdefault(_norm(r.name), []).append(r)
+    for r in stale_rows:
+        by_name_old.setdefault(_norm(r.name), []).append(r)
+
+    adopted = 0
+    adopted_ids = set()
+    for name, news in by_name_new.items():
+        olds = by_name_old.get(name, [])
+        if name and len(news) == 1 and len(olds) == 1:
+            print(f"  kept data: area {olds[0].name!r} (map id changed)")
+            adopted_ids.add(olds[0].id)
+            _merge_into_old(session, Area, olds[0], news[0])
+            adopted += 1
+
+    gone = [r for r in stale_rows if r.id not in adopted_ids]
+    for row in gone:
+        print(f"  removed area no longer on the map: {row.name!r}")
+        session.delete(row)
+    session.flush()
+    return adopted, len(gone)
+
+
+def _prune_edges(session, model, seen_pairs):
+    """Edges hold no hand-entered data: anything not in the map is stale."""
+    session.flush()
+    stale = [
+        row_id
+        for row_id, a, b in session.query(
+            model.id, model.node_a_osm, model.node_b_osm
+        )
+        if (a, b) not in seen_pairs
+    ]
+    for i in range(0, len(stale), 500):
+        session.execute(delete(model).where(model.id.in_(stale[i:i + 500])))
+    return len(stale)
+
+
+def _prune_indoor_areas(session, seen_ids):
+    session.flush()
+    stale = [
+        row_id
+        for row_id, osm_id in session.query(IndoorArea.id, IndoorArea.osm_id)
+        if osm_id not in seen_ids
+    ]
+    for i in range(0, len(stale), 500):
+        session.execute(delete(IndoorArea).where(IndoorArea.id.in_(stale[i:i + 500])))
+    return len(stale)
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +311,7 @@ def _category_from_tags(tags):
 # Outdoor ingestion
 # ---------------------------------------------------------------------------
 
-def ingest_places(nodes, session):
+def ingest_places(nodes, session, seen=None):
     """Write one row per named node. Returns count written."""
     named = named_nodes(nodes)
     written = 0
@@ -93,6 +328,8 @@ def ingest_places(nodes, session):
         existing.name = tags["name"]
         existing.lat = node["lat"]
         existing.lon = node["lon"]
+        if seen is not None:
+            seen.places.add(node_id)
 
         if tags.get("name:sw"):
             existing.name_sw = tags["name:sw"]
@@ -114,7 +351,7 @@ def ingest_places(nodes, session):
     return written
 
 
-def ingest_areas(nodes, ways, session):
+def ingest_areas(nodes, ways, session, seen=None):
     """Write one row per named way. Returns count written."""
     areas = named_areas(nodes, ways)
     written = 0
@@ -135,6 +372,8 @@ def ingest_areas(nodes, ways, session):
         existing.geometry_wkt = f"POLYGON(({coords}))"
 
         existing.name = area["name"]
+        if seen is not None:
+            seen.areas.add(area["id"])
         if tags.get("name:sw"):
             existing.name_sw = tags["name:sw"]
         if tags.get("alt_name"):
@@ -149,7 +388,7 @@ def ingest_areas(nodes, ways, session):
     return written
 
 
-def ingest_path_edges(nodes, ways, session):
+def ingest_path_edges(nodes, ways, session, seen=None):
     """Write one row per edge in the outdoor routing graph."""
     _graph, _footpath_edges, edge_tags = build_graph(nodes, ways)
     written = 0
@@ -178,6 +417,8 @@ def ingest_path_edges(nodes, ways, session):
             existing = PathEdge(node_a_osm=a, node_b_osm=b)
             session.add(existing)
 
+        if seen is not None:
+            seen.edges.add((a, b))
         existing.length_m = length
         existing.highway = tags.get("highway", existing.highway)
         existing.surface = tags.get("surface", existing.surface)
@@ -228,7 +469,7 @@ _QR_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 QR_CATEGORY = "qr"
 
 
-def ingest_indoor_places(nodes, ways, session):
+def ingest_indoor_places(nodes, ways, session, seen=None):
     """
     Write one Place row per door node, one Place row per entrance
     node, one IndoorArea row per room or corridor polygon, and one
@@ -296,6 +537,8 @@ def ingest_indoor_places(nodes, ways, session):
             existing.alt_names = tags["alt_name"].strip()
 
         door_places[nid] = existing
+        if seen is not None:
+            seen.places.add(nid)
         places_written += 1
 
     # ---- Places: one per QR point ----
@@ -357,6 +600,8 @@ def ingest_indoor_places(nodes, ways, session):
         existing.ref = raw_code
         existing.description_ai = tags.get("description") or existing.description_ai
 
+        if seen is not None:
+            seen.places.add(nid)
         qr_written += 1
 
     # ---- Places: one per entrance node ----
@@ -403,6 +648,8 @@ def ingest_indoor_places(nodes, ways, session):
         if (tags.get("alt_name") or "").strip():
             existing.alt_names = tags["alt_name"].strip()
 
+        if seen is not None:
+            seen.places.add(nid)
         entrances_written += 1
 
     # ---- Indoor areas: rooms, corridors, floor outlines and stairs ----
@@ -475,6 +722,8 @@ def ingest_indoor_places(nodes, ways, session):
             existing.type = polygon_type
             existing.geometry_wkt = wkt
             existing.door_node_id = door_node_id
+            if seen is not None:
+                seen.indoor_areas.add(area_osm_id)
 
             areas_written += 1
 
@@ -535,6 +784,8 @@ def ingest_indoor_places(nodes, ways, session):
             existing.kind = kind
             existing.corridor = corridor
             existing.description = tags.get("description")
+            if seen is not None:
+                seen.indoor_edges.add(pair)
 
             edges_written += 1
 
@@ -551,12 +802,26 @@ def ingest_indoor_places(nodes, ways, session):
 # Entry point
 # ---------------------------------------------------------------------------
 
-def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
-    """Run the full pipeline (outdoor + indoor). Returns a dict of counts."""
+def run_ingest(osm_path=None, indoor_osm_path=None, replace=None, wipe_places=None):
+    """Run the full pipeline (outdoor + indoor). Returns a dict of counts.
+
+    Every run is a SYNC: rows are added or updated from the map files, and
+    rows that are no longer in the map are removed. Photos, descriptions
+    and categories set in the admin site are kept (see the sync helpers).
+
+    replace      Old flag, kept so existing .env files still work. It now
+                 only rebuilds the routing edges from scratch. It does NOT
+                 touch places, so it can no longer lose your data.
+    wipe_places  The old destructive behaviour: delete ALL places (and so
+                 every photo and favourite). Off by default. Set it with
+                 INGEST_WIPE_PLACES=true or wipe_places=True.
+    """
     osm_path = Path(osm_path or MAP_OSM_PATH)
     indoor_osm_path = Path(indoor_osm_path or INDOOR_OSM_PATH)
     if replace is None:
         replace = INGEST_REPLACE
+    if wipe_places is None:
+        wipe_places = os.environ.get("INGEST_WIPE_PLACES", "false").lower() == "true"
 
     if not osm_path.exists():
         raise FileNotFoundError(f"map.osm not found at {osm_path}")
@@ -573,32 +838,43 @@ def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
     print("Ensuring schema exists ...")
     init_db()
 
+    seen = _Seen()
     with session_scope() as session:
-        if replace:
-            print("Clearing existing rows (INGEST_REPLACE=true) ...")
+        if wipe_places:
+            print("Wiping ALL rows including places (INGEST_WIPE_PLACES=true) ...")
+            print("  Photos, descriptions and favourites will be lost.")
             session.execute(delete(IndoorPathEdge))
             session.execute(delete(IndoorArea))
             session.execute(delete(PathEdge))
             session.execute(delete(Area))
             session.execute(delete(Place))
+        elif replace:
+            print("Rebuilding routing edges (INGEST_REPLACE=true). "
+                  "Places, photos and descriptions are kept.")
+            session.execute(delete(IndoorPathEdge))
+            session.execute(delete(PathEdge))
 
-        n_places = ingest_places(nodes, session)
+        before_places = {r[0] for r in session.query(Place.osm_id)}
+        before_areas = {r[0] for r in session.query(Area.osm_id)}
+
+        n_places = ingest_places(nodes, session, seen)
         print(f"  outdoor places: {n_places}")
 
-        n_areas = ingest_areas(nodes, ways, session)
+        n_areas = ingest_areas(nodes, ways, session, seen)
         print(f"  areas: {n_areas}")
 
-        n_edges = ingest_path_edges(nodes, ways, session)
+        n_edges = ingest_path_edges(nodes, ways, session, seen)
         print(f"  path edges: {n_edges}")
 
         print(f"\nReading indoor map {indoor_osm_path} ...")
-        if not indoor_osm_path.exists():
+        indoor_ran = indoor_osm_path.exists()
+        if not indoor_ran:
             print(f"  indoor map not found at {indoor_osm_path} — skipping")
             n_indoor_places = n_entrances = n_indoor_areas = n_indoor_edges = 0
             n_qr = 0
         else:
             indoor_nodes, indoor_ways = parse_osm(str(indoor_osm_path))
-            counts = ingest_indoor_places(indoor_nodes, indoor_ways, session)
+            counts = ingest_indoor_places(indoor_nodes, indoor_ways, session, seen)
             n_indoor_places = counts["places"]
             n_entrances = counts["entrances"]
             n_indoor_areas = counts["areas"]
@@ -610,6 +886,25 @@ def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
             print(f"  indoor rooms + corridors + floor outlines: {n_indoor_areas}")
             print(f"  indoor path edges: {n_indoor_edges}")
 
+        print("\nSyncing with the map (removing what is no longer there) ...")
+        places_kept, places_removed = _sync_places(
+            session, seen, before_places, indoor_ran
+        )
+        areas_kept, areas_removed = _sync_areas(session, seen, before_areas)
+        edges_removed = _prune_edges(session, PathEdge, seen.edges)
+        if indoor_ran:
+            edges_removed += _prune_edges(session, IndoorPathEdge, seen.indoor_edges)
+            _prune_indoor_areas(session, seen.indoor_areas)
+        print(
+            f"  places: {places_kept} kept their data after a map-id change, "
+            f"{places_removed} removed"
+        )
+        print(
+            f"  areas: {areas_kept} kept their data after a map-id change, "
+            f"{areas_removed} removed"
+        )
+        print(f"  stale path edges removed: {edges_removed}")
+
     print("\nIngest complete.")
     return {
         "places": n_places,
@@ -620,10 +915,13 @@ def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
         "indoor_areas": n_indoor_areas,
         "indoor_edges": n_indoor_edges,
         "qr_points": n_qr,
+        "places_kept_after_renumber": places_kept,
+        "places_removed": places_removed,
+        "areas_removed": areas_removed,
+        "edges_removed": edges_removed,
     }
 
 
 if __name__ == "__main__":
     path_arg = sys.argv[1] if len(sys.argv) > 1 else None
     run_ingest(osm_path=path_arg)
-
