@@ -9,6 +9,7 @@ from .favorite import Favorite
 from .indoor_area import IndoorArea
 from .indoor_path_edge import IndoorPathEdge
 from .media import Media
+from .media_file import MediaFile
 from .path_edge import PathEdge
 from .place import Place
 from .program import Program
@@ -27,6 +28,7 @@ __all__ = [
     "IndoorArea",
     "IndoorPathEdge",
     "Media",
+    "MediaFile",
     "RecentDestination",
     "Favorite",
     "Report",

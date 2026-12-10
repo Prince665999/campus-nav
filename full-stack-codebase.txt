@@ -15429,6 +15429,9 @@ class PlaceSummary(BaseModel):
     location: LatLon
     is_landmark: bool = False
     primary_photo_url: str | None = None
+    # First ~160 characters of the public description (the one written in
+    # the admin site), for cards. The full text is on PlaceDetail.
+    description_preview: str | None = None
 
 
 class PlaceDetail(BaseModel):
@@ -15470,8 +15473,6 @@ class PlaceListParams(BaseModel):
     lon: float | None = Field(None, ge=-180, le=180)
     radius_m: float = Field(500, gt=0, le=5000)
     limit: int = Field(50, gt=0, le=2000)
-
-
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\backend\api\schemas\report.py ---
 
@@ -19324,6 +19325,24 @@ def _primary_photo_for(session, place_id):
     return media_service.url_for(row, "card")
 
 
+_PREVIEW_MAX_CHARS = 160
+
+
+def _description_preview(text):
+    """Short, single-paragraph version of the public description for cards.
+    None when there is no description. Cut on a word boundary with an
+    ellipsis when longer than _PREVIEW_MAX_CHARS."""
+    if not text:
+        return None
+    text = " ".join(text.split())
+    if not text:
+        return None
+    if len(text) <= _PREVIEW_MAX_CHARS:
+        return text
+    cut = text[:_PREVIEW_MAX_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:.-")
+    return cut + "…"
+
+
 def _to_summary(session, place: Place) -> PlaceSummary:
     return PlaceSummary(
         id=place.id,
@@ -19340,6 +19359,7 @@ def _to_summary(session, place: Place) -> PlaceSummary:
         location=LatLon(lat=place.lat, lon=place.lon),
         is_landmark=place.is_landmark,
         primary_photo_url=_primary_photo_for(session, place.id),
+        description_preview=_description_preview(place.description),
     )
 
 
@@ -19562,8 +19582,6 @@ def list_building_counts(session: Session) -> dict[str, int]:
         .all()
     )
     return {name: n for name, n in rows}
-
-
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\backend\api\services\reimport_service.py ---
 
@@ -27569,7 +27587,6 @@ if str(_CORE_DIR) not in sys.path:
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\backend\pipeline\ingest.py ---
 
-
 """
 ingest.py
 
@@ -27592,11 +27609,12 @@ Uses campus_graph.py for parsing and graph building. Never edits the
 frozen file.
 """
 
+import os
 import re
 import sys
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, inspect as sa_inspect
 
 from backend.api.db.init_db import init_db
 from backend.api.db.session import session_scope
@@ -27618,6 +27636,241 @@ from backend.core.campus_graph import (
     haversine_m,
 )
 from backend.pipeline.validate_map import validate_map
+
+
+
+# ---------------------------------------------------------------------------
+# Sync helpers: keep hand-entered data, remove what left the map
+# ---------------------------------------------------------------------------
+#
+# The ingest only ever ADDED and UPDATED rows. When you changed the map
+# (redrew a path, moved or renamed a room, re-exported from JOSM and got
+# new node ids) the old rows stayed behind. That is where the duplicates
+# and the "route not found" errors came from, and why INGEST_REPLACE=true
+# looked necessary. But replace wiped the places table, and with it every
+# photo, description and category set in the admin site.
+#
+# Now every ingest is a SYNC:
+#   1. update / add everything that is in the map files (as before)
+#   2. remember which rows the map files produced ("seen")
+#   3. rows that are no longer in the map are removed. Before a place or
+#      area is removed, we look for the new row that replaced it (same
+#      name + building + floor close by, or the only thing within 5 m).
+#      If there is one, the OLD row is kept and re-pointed at the new map
+#      id, so its photos, description, categories and favourites stay.
+
+class _Seen:
+    """Which rows the map files produced during this run."""
+
+    def __init__(self):
+        self.places = set()
+        self.areas = set()
+        self.edges = set()
+        self.indoor_areas = set()
+        self.indoor_edges = set()
+
+
+# Safety brake: if a sync would remove more than this share of the
+# places, something is probably wrong (wrong map file, half-saved
+# export). The prune is skipped unless INGEST_FORCE_PRUNE=true.
+_PRUNE_MAX_SHARE = 0.5
+_PRUNE_MIN_ROWS = 10
+
+# How close a replaced place must be to its old row to count as the same.
+_ADOPT_SAME_NAME_M = 60.0
+_ADOPT_SAME_SPOT_M = 5.0
+
+
+def _norm(text):
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _is_blank(value):
+    return value is None or value is False or (isinstance(value, str) and value == "")
+
+
+def _merge_into_old(session, model, old, new):
+    """Keep the OLD row (so its photos and favourites stay attached) and
+    copy the NEW row's map data onto it. Blank values from the map never
+    erase hand-entered ones. The new row is deleted."""
+    skip = {"id", "created_at", "updated_at"}
+    values = {
+        a.key: getattr(new, a.key)
+        for a in sa_inspect(model).column_attrs
+        if a.key not in skip
+    }
+    session.delete(new)
+    session.flush()  # frees the unique osm_id before the old row takes it
+    for key, value in values.items():
+        if key in ("osm_id", "osm_type") or not _is_blank(value):
+            setattr(old, key, value)
+
+
+def _pick_adoptions(new_rows, stale_rows):
+    """Pair each new place with the stale place it replaced.
+    Returns a list of (old_row, new_row)."""
+    def key(r):
+        return (r.kind, _norm(r.name), _norm(r.building_name), str(r.level or ""))
+
+    def dist(a, b):
+        return haversine_m(a.lat, a.lon, b.lat, b.lon)
+
+    taken = set()
+    pairs = []
+    remaining = []
+
+    # Pass A: same name, same building, same floor, nearby.
+    for new in new_rows:
+        if new.category == QR_CATEGORY:
+            continue  # QR points hold no hand-entered data
+        cands = [
+            s for s in stale_rows
+            if s.id not in taken and key(s) == key(new)
+            and dist(s, new) <= _ADOPT_SAME_NAME_M
+        ]
+        if cands:
+            best = min(cands, key=lambda s: dist(s, new))
+            taken.add(best.id)
+            pairs.append((best, new))
+        else:
+            remaining.append(new)
+
+    # Pass B: renamed in the map. Accept only when it is unambiguous:
+    # exactly one old place at (almost) the same spot, same kind, same
+    # building and floor, and nobody else wants it.
+    cand_map = {}
+    for new in remaining:
+        cand_map[new.id] = [
+            s for s in stale_rows
+            if s.id not in taken and s.kind == new.kind
+            and _norm(s.building_name) == _norm(new.building_name)
+            and str(s.level or "") == str(new.level or "")
+            and dist(s, new) <= _ADOPT_SAME_SPOT_M
+        ]
+    claims = {}
+    for cands in cand_map.values():
+        for s in cands:
+            claims[s.id] = claims.get(s.id, 0) + 1
+    for new in remaining:
+        cands = cand_map[new.id]
+        if len(cands) == 1 and claims[cands[0].id] == 1:
+            pairs.append((cands[0], new))
+    return pairs
+
+
+def _sync_places(session, seen, before_ids, indoor_ran):
+    """Remove places that left the map, keeping the data of those that
+    were only re-numbered or renamed. Returns (adopted, removed)."""
+    session.flush()
+    new_ids = seen.places - before_ids
+    stale_ids = before_ids - seen.places
+    if not stale_ids:
+        return 0, 0
+
+    stale_rows = session.query(Place).filter(Place.osm_id.in_(stale_ids)).all()
+    if not indoor_ran:
+        # Indoor map file missing: do not treat indoor places as gone.
+        stale_rows = [r for r in stale_rows if r.kind == "outdoor"]
+    if not stale_rows:
+        return 0, 0
+
+    forced = os.environ.get("INGEST_FORCE_PRUNE", "false").lower() == "true"
+    if (
+        not forced
+        and len(before_ids) >= _PRUNE_MIN_ROWS
+        and len(stale_rows) / len(before_ids) > _PRUNE_MAX_SHARE
+    ):
+        print(
+            f"  WARNING: {len(stale_rows)} of {len(before_ids)} places are not in "
+            f"the map files. That is too many to be an edit, so nothing was "
+            f"removed. Check the map path. To remove them anyway, set "
+            f"INGEST_FORCE_PRUNE=true."
+        )
+        return 0, 0
+
+    new_rows = (
+        session.query(Place).filter(Place.osm_id.in_(new_ids)).all() if new_ids else []
+    )
+    if not indoor_ran:
+        new_rows = [r for r in new_rows if r.kind == "outdoor"]
+
+    pairs = _pick_adoptions(new_rows, stale_rows)
+    adopted_ids = set()
+    for old, new in pairs:
+        print(f"  kept data: {old.name!r} -> {new.name!r} (map id changed)")
+        adopted_ids.add(old.id)
+        _merge_into_old(session, Place, old, new)
+
+    gone = [r for r in stale_rows if r.id not in adopted_ids]
+    for row in gone:
+        print(f"  removed place no longer on the map: {row.name!r} ({row.kind})")
+        session.delete(row)
+    session.flush()
+    return len(pairs), len(gone)
+
+
+def _sync_areas(session, seen, before_ids):
+    """Same idea for outdoor areas (buildings): keep the description when
+    a building was redrawn with a new way id and the same name."""
+    session.flush()
+    new_ids = seen.areas - before_ids
+    stale_ids = before_ids - seen.areas
+    if not stale_ids:
+        return 0, 0
+    stale_rows = session.query(Area).filter(Area.osm_id.in_(stale_ids)).all()
+    new_rows = (
+        session.query(Area).filter(Area.osm_id.in_(new_ids)).all() if new_ids else []
+    )
+
+    by_name_new, by_name_old = {}, {}
+    for r in new_rows:
+        by_name_new.setdefault(_norm(r.name), []).append(r)
+    for r in stale_rows:
+        by_name_old.setdefault(_norm(r.name), []).append(r)
+
+    adopted = 0
+    adopted_ids = set()
+    for name, news in by_name_new.items():
+        olds = by_name_old.get(name, [])
+        if name and len(news) == 1 and len(olds) == 1:
+            print(f"  kept data: area {olds[0].name!r} (map id changed)")
+            adopted_ids.add(olds[0].id)
+            _merge_into_old(session, Area, olds[0], news[0])
+            adopted += 1
+
+    gone = [r for r in stale_rows if r.id not in adopted_ids]
+    for row in gone:
+        print(f"  removed area no longer on the map: {row.name!r}")
+        session.delete(row)
+    session.flush()
+    return adopted, len(gone)
+
+
+def _prune_edges(session, model, seen_pairs):
+    """Edges hold no hand-entered data: anything not in the map is stale."""
+    session.flush()
+    stale = [
+        row_id
+        for row_id, a, b in session.query(
+            model.id, model.node_a_osm, model.node_b_osm
+        )
+        if (a, b) not in seen_pairs
+    ]
+    for i in range(0, len(stale), 500):
+        session.execute(delete(model).where(model.id.in_(stale[i:i + 500])))
+    return len(stale)
+
+
+def _prune_indoor_areas(session, seen_ids):
+    session.flush()
+    stale = [
+        row_id
+        for row_id, osm_id in session.query(IndoorArea.id, IndoorArea.osm_id)
+        if osm_id not in seen_ids
+    ]
+    for i in range(0, len(stale), 500):
+        session.execute(delete(IndoorArea).where(IndoorArea.id.in_(stale[i:i + 500])))
+    return len(stale)
 
 
 # ---------------------------------------------------------------------------
@@ -27647,7 +27900,7 @@ def _category_from_tags(tags):
 # Outdoor ingestion
 # ---------------------------------------------------------------------------
 
-def ingest_places(nodes, session):
+def ingest_places(nodes, session, seen=None):
     """Write one row per named node. Returns count written."""
     named = named_nodes(nodes)
     written = 0
@@ -27664,6 +27917,8 @@ def ingest_places(nodes, session):
         existing.name = tags["name"]
         existing.lat = node["lat"]
         existing.lon = node["lon"]
+        if seen is not None:
+            seen.places.add(node_id)
 
         if tags.get("name:sw"):
             existing.name_sw = tags["name:sw"]
@@ -27685,7 +27940,7 @@ def ingest_places(nodes, session):
     return written
 
 
-def ingest_areas(nodes, ways, session):
+def ingest_areas(nodes, ways, session, seen=None):
     """Write one row per named way. Returns count written."""
     areas = named_areas(nodes, ways)
     written = 0
@@ -27706,6 +27961,8 @@ def ingest_areas(nodes, ways, session):
         existing.geometry_wkt = f"POLYGON(({coords}))"
 
         existing.name = area["name"]
+        if seen is not None:
+            seen.areas.add(area["id"])
         if tags.get("name:sw"):
             existing.name_sw = tags["name:sw"]
         if tags.get("alt_name"):
@@ -27720,7 +27977,7 @@ def ingest_areas(nodes, ways, session):
     return written
 
 
-def ingest_path_edges(nodes, ways, session):
+def ingest_path_edges(nodes, ways, session, seen=None):
     """Write one row per edge in the outdoor routing graph."""
     _graph, _footpath_edges, edge_tags = build_graph(nodes, ways)
     written = 0
@@ -27749,6 +28006,8 @@ def ingest_path_edges(nodes, ways, session):
             existing = PathEdge(node_a_osm=a, node_b_osm=b)
             session.add(existing)
 
+        if seen is not None:
+            seen.edges.add((a, b))
         existing.length_m = length
         existing.highway = tags.get("highway", existing.highway)
         existing.surface = tags.get("surface", existing.surface)
@@ -27799,7 +28058,7 @@ _QR_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 QR_CATEGORY = "qr"
 
 
-def ingest_indoor_places(nodes, ways, session):
+def ingest_indoor_places(nodes, ways, session, seen=None):
     """
     Write one Place row per door node, one Place row per entrance
     node, one IndoorArea row per room or corridor polygon, and one
@@ -27867,6 +28126,8 @@ def ingest_indoor_places(nodes, ways, session):
             existing.alt_names = tags["alt_name"].strip()
 
         door_places[nid] = existing
+        if seen is not None:
+            seen.places.add(nid)
         places_written += 1
 
     # ---- Places: one per QR point ----
@@ -27928,6 +28189,8 @@ def ingest_indoor_places(nodes, ways, session):
         existing.ref = raw_code
         existing.description_ai = tags.get("description") or existing.description_ai
 
+        if seen is not None:
+            seen.places.add(nid)
         qr_written += 1
 
     # ---- Places: one per entrance node ----
@@ -27974,6 +28237,8 @@ def ingest_indoor_places(nodes, ways, session):
         if (tags.get("alt_name") or "").strip():
             existing.alt_names = tags["alt_name"].strip()
 
+        if seen is not None:
+            seen.places.add(nid)
         entrances_written += 1
 
     # ---- Indoor areas: rooms, corridors, floor outlines and stairs ----
@@ -28046,6 +28311,8 @@ def ingest_indoor_places(nodes, ways, session):
             existing.type = polygon_type
             existing.geometry_wkt = wkt
             existing.door_node_id = door_node_id
+            if seen is not None:
+                seen.indoor_areas.add(area_osm_id)
 
             areas_written += 1
 
@@ -28106,6 +28373,8 @@ def ingest_indoor_places(nodes, ways, session):
             existing.kind = kind
             existing.corridor = corridor
             existing.description = tags.get("description")
+            if seen is not None:
+                seen.indoor_edges.add(pair)
 
             edges_written += 1
 
@@ -28122,12 +28391,26 @@ def ingest_indoor_places(nodes, ways, session):
 # Entry point
 # ---------------------------------------------------------------------------
 
-def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
-    """Run the full pipeline (outdoor + indoor). Returns a dict of counts."""
+def run_ingest(osm_path=None, indoor_osm_path=None, replace=None, wipe_places=None):
+    """Run the full pipeline (outdoor + indoor). Returns a dict of counts.
+
+    Every run is a SYNC: rows are added or updated from the map files, and
+    rows that are no longer in the map are removed. Photos, descriptions
+    and categories set in the admin site are kept (see the sync helpers).
+
+    replace      Old flag, kept so existing .env files still work. It now
+                 only rebuilds the routing edges from scratch. It does NOT
+                 touch places, so it can no longer lose your data.
+    wipe_places  The old destructive behaviour: delete ALL places (and so
+                 every photo and favourite). Off by default. Set it with
+                 INGEST_WIPE_PLACES=true or wipe_places=True.
+    """
     osm_path = Path(osm_path or MAP_OSM_PATH)
     indoor_osm_path = Path(indoor_osm_path or INDOOR_OSM_PATH)
     if replace is None:
         replace = INGEST_REPLACE
+    if wipe_places is None:
+        wipe_places = os.environ.get("INGEST_WIPE_PLACES", "false").lower() == "true"
 
     if not osm_path.exists():
         raise FileNotFoundError(f"map.osm not found at {osm_path}")
@@ -28144,32 +28427,43 @@ def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
     print("Ensuring schema exists ...")
     init_db()
 
+    seen = _Seen()
     with session_scope() as session:
-        if replace:
-            print("Clearing existing rows (INGEST_REPLACE=true) ...")
+        if wipe_places:
+            print("Wiping ALL rows including places (INGEST_WIPE_PLACES=true) ...")
+            print("  Photos, descriptions and favourites will be lost.")
             session.execute(delete(IndoorPathEdge))
             session.execute(delete(IndoorArea))
             session.execute(delete(PathEdge))
             session.execute(delete(Area))
             session.execute(delete(Place))
+        elif replace:
+            print("Rebuilding routing edges (INGEST_REPLACE=true). "
+                  "Places, photos and descriptions are kept.")
+            session.execute(delete(IndoorPathEdge))
+            session.execute(delete(PathEdge))
 
-        n_places = ingest_places(nodes, session)
+        before_places = {r[0] for r in session.query(Place.osm_id)}
+        before_areas = {r[0] for r in session.query(Area.osm_id)}
+
+        n_places = ingest_places(nodes, session, seen)
         print(f"  outdoor places: {n_places}")
 
-        n_areas = ingest_areas(nodes, ways, session)
+        n_areas = ingest_areas(nodes, ways, session, seen)
         print(f"  areas: {n_areas}")
 
-        n_edges = ingest_path_edges(nodes, ways, session)
+        n_edges = ingest_path_edges(nodes, ways, session, seen)
         print(f"  path edges: {n_edges}")
 
         print(f"\nReading indoor map {indoor_osm_path} ...")
-        if not indoor_osm_path.exists():
+        indoor_ran = indoor_osm_path.exists()
+        if not indoor_ran:
             print(f"  indoor map not found at {indoor_osm_path} — skipping")
             n_indoor_places = n_entrances = n_indoor_areas = n_indoor_edges = 0
             n_qr = 0
         else:
             indoor_nodes, indoor_ways = parse_osm(str(indoor_osm_path))
-            counts = ingest_indoor_places(indoor_nodes, indoor_ways, session)
+            counts = ingest_indoor_places(indoor_nodes, indoor_ways, session, seen)
             n_indoor_places = counts["places"]
             n_entrances = counts["entrances"]
             n_indoor_areas = counts["areas"]
@@ -28181,6 +28475,25 @@ def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
             print(f"  indoor rooms + corridors + floor outlines: {n_indoor_areas}")
             print(f"  indoor path edges: {n_indoor_edges}")
 
+        print("\nSyncing with the map (removing what is no longer there) ...")
+        places_kept, places_removed = _sync_places(
+            session, seen, before_places, indoor_ran
+        )
+        areas_kept, areas_removed = _sync_areas(session, seen, before_areas)
+        edges_removed = _prune_edges(session, PathEdge, seen.edges)
+        if indoor_ran:
+            edges_removed += _prune_edges(session, IndoorPathEdge, seen.indoor_edges)
+            _prune_indoor_areas(session, seen.indoor_areas)
+        print(
+            f"  places: {places_kept} kept their data after a map-id change, "
+            f"{places_removed} removed"
+        )
+        print(
+            f"  areas: {areas_kept} kept their data after a map-id change, "
+            f"{areas_removed} removed"
+        )
+        print(f"  stale path edges removed: {edges_removed}")
+
     print("\nIngest complete.")
     return {
         "places": n_places,
@@ -28191,14 +28504,16 @@ def run_ingest(osm_path=None, indoor_osm_path=None, replace=None):
         "indoor_areas": n_indoor_areas,
         "indoor_edges": n_indoor_edges,
         "qr_points": n_qr,
+        "places_kept_after_renumber": places_kept,
+        "places_removed": places_removed,
+        "areas_removed": areas_removed,
+        "edges_removed": edges_removed,
     }
 
 
 if __name__ == "__main__":
     path_arg = sys.argv[1] if len(sys.argv) > 1 else None
     run_ingest(osm_path=path_arg)
-
-
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\backend\pipeline\inspect_map_osm.py ---
 
@@ -28331,7 +28646,7 @@ Makes the printable QR codes for every node tagged `qr=<code>` in final.osm.
 
 For each code it writes:
   <out>/<CODE>.png     one card: the QR code, the code, and where it is
-  <out>/sheet.pdf      all cards, four to an A4 page, ready to print
+  <out>/sheet.pdf      all cards on A4 pages (32 per page by default), ready to print
   <out>/codes.csv      code, name, building, level, and the text in the QR
 
 It reads the OSM file directly, so it works before you re-run the ingest and
@@ -28343,6 +28658,9 @@ Run from the repo root:
     python -m backend.pipeline.make_qr_codes
     python -m backend.pipeline.make_qr_codes --osm backend/data/final.osm --out qr_codes
 
+How many codes go on each page: change CODES_PER_PAGE just below (the number
+is used every time), or for one run only add  --per-page 16  to the command.
+
 What is inside each QR code is   campusnav://qr/<CODE>   by default. The app
 accepts that and also the bare code. If you later put the app on the web,
 re-run with  --prefix https://your-domain/q/  and reprint; the codes in the
@@ -28351,6 +28669,7 @@ map do not change.
 
 import argparse
 import csv
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -28359,8 +28678,24 @@ from pathlib import Path
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")  # same rule as the ingest
 DEFAULT_PREFIX = "campusnav://qr/"
 
+# ---------------------------------------------------------------------------
+# HOW MANY QR CODES PER PAGE OF THE PDF
+#
+# Change this number to change the PDF. Any whole number from 1 up works.
+# Examples: 32 (small stickers), 16, 10, 8, 4, 1.
+# The layout (how many columns and rows) is worked out by itself so the
+# codes are as large as the page allows. To try a number once without
+# editing this file:  python -m backend.pipeline.make_qr_codes --per-page 16
+# ---------------------------------------------------------------------------
+CODES_PER_PAGE = 32
+
 CARD_W, CARD_H = 1100, 1500
 PAGE_W, PAGE_H = 2480, 3508  # A4 at 300 dpi
+
+PAGE_MARGIN = 60     # empty border around the page, in pixels (5 mm)
+CARD_GAP = 16        # space between cards (1.4 mm), for cutting
+MAX_CARD_SCALE = 1.1  # a card is never printed larger than the old 4-per-page size
+QR_SIDE = 860         # the QR code inside a full-size card, in pixels
 
 
 _ORDINALS = ["Ground floor", "First floor", "Second floor", "Third floor",
@@ -28462,58 +28797,126 @@ def _wrap(draw, text, font, max_width):
     return lines
 
 
-def make_card(node, payload):
+def make_card(node, payload, scale=1.0):
+    """Draw one card. scale=1.0 is the full-size card (CARD_W x CARD_H).
+
+    For the printed sheet the card is drawn directly at its small size
+    instead of being shrunk afterwards: every square of the QR code is then
+    a whole number of pixels, so it stays sharp and scans reliably, and the
+    text stays crisp too."""
     import qrcode
     from PIL import Image, ImageDraw
 
+    def S(v):  # scale a full-size measurement
+        return max(1, int(round(v * scale)))
+
+    card_w, card_h = int(CARD_W * scale), int(CARD_H * scale)
+
     qr = qrcode.QRCode(
         error_correction=qrcode.constants.ERROR_CORRECT_Q,  # survives scuffs
-        box_size=14,
+        box_size=1,
         border=3,
     )
     qr.add_data(payload)
     qr.make(fit=True)
+    modules = len(qr.get_matrix())  # squares across, quiet border included
+    qr.box_size = max(1, S(QR_SIDE) // modules)  # whole pixels per square
     qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-    side = 860
-    qr_img = qr_img.resize((side, side), Image.NEAREST)
+    side = qr_img.size[0]
 
-    card = Image.new("RGB", (CARD_W, CARD_H), "white")
+    card = Image.new("RGB", (card_w, card_h), "white")
     draw = ImageDraw.Draw(card)
-    draw.rectangle([4, 4, CARD_W - 5, CARD_H - 5], outline="#046c2f", width=8)
+    draw.rectangle(
+        [S(4), S(4), card_w - S(4) - 1, card_h - S(4) - 1],
+        outline="#046c2f", width=S(8),
+    )
 
-    _centered(draw, "SCAN TO START NAVIGATION", 70, _font(58, True), "#046c2f", CARD_W)
-    _centered(draw, "Campus Navigation", 150, _font(44), "#444444", CARD_W)
-    card.paste(qr_img, ((CARD_W - side) // 2, 260))
+    _centered(draw, "SCAN TO START NAVIGATION", S(70), _font(S(58), True), "#046c2f", card_w)
+    _centered(draw, "Campus Navigation", S(150), _font(S(44)), "#444444", card_w)
+    card.paste(qr_img, ((card_w - side) // 2, S(260)))
 
-    y = 260 + side + 40
-    _centered(draw, node["code"], y, _font(96, True), "black", CARD_W)
-    y += 130
-    name_font = _font(50)
-    for line in _wrap(draw, node["name"] or "", name_font, CARD_W - 160)[:2]:
-        _centered(draw, line, y, name_font, "#222222", CARD_W)
-        y += 64
+    y = S(260) + side + S(40)
+    _centered(draw, node["code"], y, _font(S(96), True), "black", card_w)
+    y += S(130)
+    name_font = _font(S(50))
+    for line in _wrap(draw, node["name"] or "", name_font, card_w - S(160))[:2]:
+        _centered(draw, line, y, name_font, "#222222", card_w)
+        y += S(64)
     where = ", ".join(x for x in [node["building"], level_label(node["level"])] if x)
-    _centered(draw, where, y + 10, _font(42), "#555555", CARD_W)
+    _centered(draw, where, y + S(10), _font(S(42)), "#555555", card_w)
     return card
 
 
-def make_sheet(cards, path):
-    """Four cards per A4 page -> multi-page PDF."""
+def best_grid(per_page):
+    """Choose how to lay `per_page` cards out on an A4 page.
+
+    Tries every number of columns and keeps the one that lets the cards be
+    printed largest. Returns (columns, rows, scale), where scale is how much
+    a full-size card (CARD_W x CARD_H) is shrunk."""
+    if per_page < 1:
+        raise ValueError("The number of codes per page must be 1 or more.")
+    usable_w = PAGE_W - 2 * PAGE_MARGIN
+    usable_h = PAGE_H - 2 * PAGE_MARGIN
+    best = None
+    for cols in range(1, per_page + 1):
+        rows = math.ceil(per_page / cols)
+        cell_w = (usable_w - (cols - 1) * CARD_GAP) / cols
+        cell_h = (usable_h - (rows - 1) * CARD_GAP) / rows
+        scale = min(cell_w / CARD_W, cell_h / CARD_H, MAX_CARD_SCALE)
+        empty = cols * rows - per_page
+        key = (round(scale, 4), -empty, -rows)  # biggest first, then fewest empty slots
+        if best is None or key > best[0]:
+            best = (key, cols, rows, scale)
+    return best[1], best[2], best[3]
+
+
+def sheet_scale(per_page):
+    """How much smaller than full size the cards are on the printed sheet."""
+    return best_grid(per_page)[2]
+
+
+def qr_size_mm(per_page):
+    """Printed width of the QR square itself, in millimetres."""
+    _, _, scale = best_grid(per_page)
+    return QR_SIDE * scale / 300 * 25.4
+
+
+def build_pages(cards, per_page=CODES_PER_PAGE):
+    """Lay the cards out on A4 pages. Returns a list of PIL images.
+
+    `cards` should be drawn with make_card(..., scale=sheet_scale(per_page))."""
     from PIL import Image
 
-    pages = []
-    scale = 0.98 * (PAGE_W / 2) / CARD_W
+    cols, rows, scale = best_grid(per_page)
     cw, ch = int(CARD_W * scale), int(CARD_H * scale)
-    for i in range(0, len(cards), 4):
+    block_w = cols * cw + (cols - 1) * CARD_GAP
+    block_h = rows * ch + (rows - 1) * CARD_GAP
+    origin_x = (PAGE_W - block_w) // 2   # centre the block on the page
+    origin_y = (PAGE_H - block_h) // 2
+
+    pages = []
+    for i in range(0, len(cards), per_page):
         page = Image.new("RGB", (PAGE_W, PAGE_H), "white")
-        for j, card in enumerate(cards[i : i + 4]):
-            col, row = j % 2, j // 2
-            small = card.resize((cw, ch), Image.LANCZOS)
-            page.paste(small, (col * (PAGE_W // 2) + 20, row * (PAGE_H // 2) + 20))
+        for j, card in enumerate(cards[i : i + per_page]):
+            col, row = j % cols, j // cols
+            small = card
+            if small.size != (cw, ch):  # only if given full-size cards
+                small = card.resize((cw, ch), Image.LANCZOS)
+            page.paste(
+                small,
+                (origin_x + col * (cw + CARD_GAP), origin_y + row * (ch + CARD_GAP)),
+            )
         pages.append(page)
+    return pages
+
+
+def make_sheet(cards, path, per_page=CODES_PER_PAGE):
+    """`per_page` cards per A4 page -> multi-page PDF."""
+    pages = build_pages(cards, per_page)
     if pages:
         pages[0].save(str(path), "PDF", resolution=300, save_all=True,
                       append_images=pages[1:])
+    return len(pages)
 
 
 def main(argv=None):
@@ -28521,7 +28924,14 @@ def main(argv=None):
     parser.add_argument("--osm", default="backend/data/final.osm")
     parser.add_argument("--out", default="backend/data/qr_codes")
     parser.add_argument("--prefix", default=DEFAULT_PREFIX)
+    parser.add_argument(
+        "--per-page", type=int, default=CODES_PER_PAGE,
+        help=f"QR codes per PDF page (default {CODES_PER_PAGE}, set in the file)",
+    )
     args = parser.parse_args(argv)
+    if args.per_page < 1:
+        print("--per-page must be 1 or more.")
+        return 1
 
     osm = Path(args.osm)
     if not osm.exists():
@@ -28539,11 +28949,11 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
 
     cards, rows = [], []
+    scale = sheet_scale(args.per_page)
     for n in sorted(nodes, key=lambda n: n["code"].lower()):
         payload = f"{args.prefix}{n['code']}"
-        card = make_card(n, payload)
-        card.save(out / f"{n['code']}.png")
-        cards.append(card)
+        make_card(n, payload).save(out / f"{n['code']}.png")  # full-size card
+        cards.append(make_card(n, payload, scale=scale))       # for the sheet
         rows.append([n["code"], n["name"], n["building"], n["level"], payload])
         print(f"  {n['code']:<14} {n['name']}")
 
@@ -28552,14 +28962,18 @@ def main(argv=None):
         w.writerow(["code", "name", "building", "level", "qr_text"])
         w.writerows(rows)
 
-    make_sheet(cards, out / "sheet.pdf")
-    print(f"\n{len(cards)} codes written to {out}/  (print sheet.pdf)")
+    pages = make_sheet(cards, out / "sheet.pdf", args.per_page)
+    cols, rows, _ = best_grid(args.per_page)
+    print(
+        f"\n{len(cards)} codes written to {out}/  (print sheet.pdf)\n"
+        f"{args.per_page} per page = {cols} across x {rows} down, {pages} page(s). "
+        f"Each QR square prints about {qr_size_mm(args.per_page):.0f} mm wide."
+    )
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\backend\pipeline\migrate_sqlite_to_postgres.py ---
 
@@ -33660,6 +34074,1426 @@ if (missing.length) {
 }
 
 
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\(tabs)\explore.jsx ---
+
+// Explore screen.
+//
+// A visual browse of the whole campus. Featured places (landmarks)
+// up top, intent chips below, then a photo grid of buildings and
+// outdoor places.
+//
+// The grid deliberately excludes indoor rooms and doors: they have
+// no photos, and they're reachable through the building they're in.
+// Tapping a building opens its place-detail, which has a "See all
+// rooms" button leading to a dedicated rooms screen.
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { router, Stack } from 'expo-router';
+
+import { IntentChips } from '@/components/IntentChips';
+import { FeaturedStrip } from '@/components/FeaturedStrip';
+import { ExploreGridCard } from '@/components/ExploreGridCard';
+import { listBuildings, listPlaces, getPlaceTags } from '@/services/api';
+import { t } from '@/i18n';
+import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+
+const FEATURED_LIMIT = 5;
+
+export default function ExploreScreen() {
+  const [intent, setIntent] = useState(null);
+  const [intentCounts, setIntentCounts] = useState(null);
+
+  const [featured, setFeatured] = useState([]);
+  const [places, setPlaces] = useState([]);
+  const [roomCounts, setRoomCounts] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  // Load featured places, room counts, and intent counts once.
+  // These don't change with the intent filter.
+  useEffect(() => {
+    let cancelled = false;
+
+    listPlaces({ kind: 'outdoor', limit: 2000 })
+      .then((data) => {
+        if (cancelled) return;
+        const landmarks = data.filter((p) => p.is_landmark);
+        setFeatured(landmarks.slice(0, FEATURED_LIMIT));
+      })
+      .catch(() => {
+        if (!cancelled) setFeatured([]);
+      });
+
+    listBuildings()
+      .then((buildings) => {
+        if (cancelled) return;
+        const counts = {};
+        for (const b of buildings) {
+          counts[b.id] = b.room_count;
+        }
+        setRoomCounts(counts);
+      })
+      .catch(() => {
+        if (!cancelled) setRoomCounts({});
+      });
+
+    getPlaceTags()
+      .then((tags) => {
+        if (!cancelled) setIntentCounts(tags.intents || {});
+      })
+      .catch(() => {
+        if (!cancelled) setIntentCounts(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load the grid whenever the intent filter changes.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    listPlaces({
+      kind: 'outdoor',
+      intent: intent || undefined,
+      limit: 2000,
+    })
+      .then((data) => {
+        if (!cancelled) setPlaces(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message || t('common.error'));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [intent]);
+
+  const openPlace = useCallback((place) => {
+    router.push(`/place/${place.id}`);
+  }, []);
+
+  const chooseIntent = useCallback((next) => {
+    setIntent(next);
+  }, []);
+
+  // Convert the flat list of places into rows of 2 for the grid.
+  const gridRows = useMemo(() => {
+    const rows = [];
+    for (let i = 0; i < places.length; i += 2) {
+      rows.push(places.slice(i, i + 2));
+    }
+    return rows;
+  }, [places]);
+
+  const hasActiveFilter = intent !== null;
+
+  return (
+    <>
+      <Stack.Screen options={{ title: t('explore.title') }} />
+      <View style={styles.container}>
+        {!hasActiveFilter ? (
+          <FeaturedStrip
+            places={featured}
+            onPress={openPlace}
+            roomCounts={roomCounts}
+          />
+        ) : null}
+
+        <View style={styles.chipsWrapper}>
+          <IntentChips
+            selected={intent}
+            onSelect={chooseIntent}
+            counts={intentCounts}
+          />
+        </View>
+
+        {error ? (
+          <View style={styles.state}>
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : loading && places.length === 0 ? (
+          <View style={styles.state}>
+            <ActivityIndicator color={COLORS.textMuted} />
+          </View>
+        ) : places.length === 0 ? (
+          <View style={styles.state}>
+            <Text style={styles.emptyText}>{t('common.noResults')}</Text>
+          </View>
+        ) : (
+          <FlatList
+            data={gridRows}
+            keyExtractor={(row, i) => `row-${i}`}
+            renderItem={({ item: row }) => (
+              <View style={styles.gridRow}>
+                {row.map((place) => (
+                  <ExploreGridCard
+                    key={place.id}
+                    place={place}
+                    roomCount={roomCounts[place.id]}
+                    onPress={() => openPlace(place)}
+                  />
+                ))}
+                {row.length === 1 ? <View style={styles.gridFiller} /> : null}
+              </View>
+            )}
+            contentContainerStyle={styles.listContent}
+          />
+        )}
+      </View>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
+  chipsWrapper: {
+    backgroundColor: COLORS.background,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderSubtle,
+    paddingBottom: SPACING.sm,
+  },
+  gridRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+  },
+  gridFiller: { flex: 1 },
+  listContent: { paddingTop: SPACING.md, paddingBottom: SPACING.xl },
+  state: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: SPACING.lg,
+  },
+  errorText: {
+    color: COLORS.danger,
+    fontSize: FONT_SIZE.body,
+    textAlign: 'center',
+  },
+  emptyText: {
+    color: COLORS.textMuted,
+    fontSize: FONT_SIZE.body,
+    textAlign: 'center',
+  },
+});
+
+
+
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\(tabs)\index.jsx ---
+
+
+// Home screen.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { MaterialIcons } from '@expo/vector-icons';
+
+import { SearchBar } from '@/components/SearchBar';
+import { PlaceCard } from '@/components/PlaceCard';
+import { CategoryChips } from '@/components/CategoryChips';
+import { RecentStrip } from '@/components/RecentStrip';
+import { PlacesGrid } from '@/components/PlacesGrid';
+import { NextClassBanner } from '@/components/NextClassBanner';
+import { FromChip } from '@/components/FromChip';
+import { StartingPointSheet } from '@/components/StartingPointSheet';
+import { AreYouInsideSheet } from '@/components/AreYouInsideSheet';
+import { DoorPickerSheet } from '@/components/DoorPickerSheet';
+import { useDebounce } from '@/hooks/useDebounce';
+import { useSettings } from '@/context/SettingsContext';
+import { useStartingPoint } from '@/hooks/useStartingPoint';
+import { setRouteRequest } from '@/services/routeRequest';
+import { clearStart } from '@/services/startStore';
+import {
+  extractDestination,
+  getPlaceTags,
+  listPlaces,
+  listRecents,
+  listFavorites,
+} from '@/services/api';
+import { getWeek } from '@/services/timetable';
+import { pickHomePlaces } from '@/utils/homePlaces';
+import { t } from '@/i18n';
+import { SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '@/constants/config';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { ICONS } from '@/constants/icons';
+
+const BANNER_WINDOW_S = 30 * 60;
+const BANNER_TICK_MS = 60 * 1000;
+
+export default function HomeScreen() {
+  const { settings, loaded } = useSettings();
+
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState(null);
+  const [categoryCounts, setCategoryCounts] = useState(null);
+  const [results, setResults] = useState([]);
+  const [homePlaces, setHomePlaces] = useState([]);
+  const [recents, setRecents] = useState([]);
+  const [favorites, setFavorites] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+
+  const [weekEntries, setWeekEntries] = useState([]);
+  const [nextClass, setNextClass] = useState(null);
+  const [, setTick] = useState(0);
+
+  const [startSheetOpen, setStartSheetOpen] = useState(false);
+  const [startSheetMode, setStartSheetMode] = useState('choose');
+  const [doorPickerOpen, setDoorPickerOpen] = useState(false);
+  const [pendingDestination, setPendingDestination] = useState(null);
+
+  const navigatingRef = useRef(false);
+
+  const {
+    state: startState,
+    start,
+    nearbyPlaces,
+    suspiciousBuilding,
+    resolveStart,
+    choosePlace,
+    confirmOutside,
+    loadOutdoorPlaces,
+    forgetStart,
+    reset: resetStart,
+  } = useStartingPoint();
+
+  const debouncedQuery = useDebounce(query, SEARCH_DEBOUNCE_MS);
+  const isSearching = debouncedQuery.length > 0 || category !== null;
+
+  useEffect(() => {
+    if (loaded && !settings.hasSeenOnboarding) {
+      router.replace('/onboarding');
+    }
+  }, [loaded, settings.hasSeenOnboarding]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      listRecents({ limit: 10 }).catch(() => []),
+      listFavorites().catch(() => []),
+    ]).then(([r, f]) => {
+      if (!cancelled) {
+        setRecents(r);
+        setFavorites(f);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    getPlaceTags()
+      .then((tags) => {
+        if (!cancelled) setCategoryCounts(tags.categories || {});
+      })
+      .catch(() => {
+        if (!cancelled) setCategoryCounts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const programYearId = settings.programYearId;
+    if (!programYearId) {
+      setWeekEntries([]);
+      setNextClass(null);
+      return;
+    }
+    let cancelled = false;
+    getWeek(programYearId)
+      .then((data) => {
+        if (!cancelled) setWeekEntries(data.entries || []);
+      })
+      .catch(() => {
+        if (!cancelled) setWeekEntries([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.programYearId]);
+
+  useEffect(() => {
+    function computeNext() {
+      if (!weekEntries.length) {
+        setNextClass(null);
+        return;
+      }
+      const now = new Date();
+      const todayDow = (now.getDay() + 6) % 7;
+      let bestEntry = null;
+      let bestDelta = null;
+
+      for (const entry of weekEntries) {
+        const daysAhead = (entry.day_of_week - todayDow + 7) % 7;
+        const [hh, mm] = entry.start_time.split(':').map(Number);
+        const startTime = new Date(now);
+        startTime.setDate(startTime.getDate() + daysAhead);
+        startTime.setHours(hh, mm, 0, 0);
+        const deltaSec = (startTime - now) / 1000;
+        if (deltaSec < 0) continue;
+        if (deltaSec > BANNER_WINDOW_S) continue;
+        if (bestDelta === null || deltaSec < bestDelta) {
+          bestDelta = deltaSec;
+          bestEntry = entry;
+        }
+      }
+
+      if (bestEntry) {
+        setNextClass({ entry: bestEntry, startsInSeconds: bestDelta });
+      } else {
+        setNextClass(null);
+      }
+    }
+    computeNext();
+    const id = setInterval(() => {
+      computeNext();
+      setTick((n) => n + 1);
+    }, BANNER_TICK_MS);
+    return () => clearInterval(id);
+  }, [weekEntries]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true);
+      setError(null);
+      try {
+        const places = await listPlaces({
+          q: debouncedQuery || undefined,
+          category: category || undefined,
+          limit: SEARCH_RESULT_LIMIT,
+        });
+        if (!cancelled) setResults(places);
+      } catch (err) {
+        if (!cancelled) setError(err.message || t('common.error'));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQuery, category]);
+
+  // The "Places" grid on the home screen: the landmarks first (like the
+  // featured strip on Explore), topped up to 6 with other places. Loaded
+  // once. If it fails the grid is hidden and only the button shows.
+  useEffect(() => {
+    let cancelled = false;
+    listPlaces({ kind: 'outdoor', limit: 2000 })
+      .then((data) => {
+        if (cancelled) return;
+        setHomePlaces(pickHomePlaces(data));
+      })
+      .catch(() => {
+        if (!cancelled) setHomePlaces([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const openPlace = useCallback((place) => {
+    const id = place?.id ?? place?.place_id;
+    if (id == null) return;
+    router.push(`/place/${id}`);
+  }, []);
+
+  const openExplore = useCallback(() => {
+    router.push('/explore');
+  }, []);
+
+  const openTimetable = useCallback(() => {
+    router.push('/timetable');
+  }, []);
+
+  // Perform a route from a resolved start to a destination.
+  //
+  // placeId is checked FIRST. A deliberately chosen start (a room,
+  // door, or place) has both a placeId and coordinates. If we check
+  // coordinates first, we send the start as raw lat/lon, and the
+  // backend snaps it to the nearest outdoor path node — losing the
+  // room the student actually picked. Coordinates are only used
+  // when there is no placeId, which means the start is a live GPS
+  // fix.
+  const beginRoute = useCallback((resolvedStart, destId) => {
+    if (!resolvedStart || !destId) {
+      return false;
+    }
+    if (resolvedStart.placeId != null) {
+      setRouteRequest({
+        fromId: resolvedStart.placeId,
+        toId: destId,
+      });
+    } else if (resolvedStart.lat != null && resolvedStart.lon != null) {
+      setRouteRequest({
+        fromLat: resolvedStart.lat,
+        fromLon: resolvedStart.lon,
+        fromAccuracyM: resolvedStart.accuracyM,
+        toId: destId,
+      });
+    } else {
+      return false;
+    }
+
+    clearStart();
+    router.push('/route-preview');
+    return true;
+  }, []);
+
+  const startRouteToDestination = useCallback(
+    async (destId) => {
+      if (navigatingRef.current) return;
+      navigatingRef.current = true;
+      setPendingDestination(destId);
+
+      try {
+        const result = await resolveStart({ destinationPlaceId: destId });
+
+        switch (result.status) {
+          case 'ok':
+          case 'ok_place':
+            beginRoute(result.start, destId);
+            navigatingRef.current = false;
+            setPendingDestination(null);
+            return;
+
+          case 'ask':
+            return;
+
+          case 'pick':
+            setStartSheetMode('place-list');
+            setStartSheetOpen(true);
+            return;
+
+          case 'denied':
+            if (result.reason === 'permission_denied') {
+              setError(t('start.permissionDenied'));
+            } else {
+              setError(t('common.error'));
+            }
+            navigatingRef.current = false;
+            setPendingDestination(null);
+            return;
+
+          default:
+            navigatingRef.current = false;
+            setPendingDestination(null);
+            return;
+        }
+      } catch (err) {
+        setError(err.message || t('common.error'));
+        navigatingRef.current = false;
+        setPendingDestination(null);
+      }
+    },
+    [resolveStart, beginRoute]
+  );
+
+  const navigateToNextClass = useCallback(
+    async (entry) => {
+      if (entry.venue_place_id == null) return;
+      await startRouteToDestination(entry.venue_place_id);
+    },
+    [startRouteToDestination]
+  );
+
+  const tryResolveSentence = useCallback(async () => {
+    const text = query.trim();
+    if (!text || text.length < 5) return;
+    if (text.split(/\s+/).length < 3) return;
+    if (navigatingRef.current) return;
+
+    try {
+      const extracted = await extractDestination(text);
+      if (!extracted.matched) return;
+      await startRouteToDestination(extracted.place_id);
+    } catch {
+      // Silent.
+    }
+  }, [query, startRouteToDestination]);
+
+  const openStartSheet = useCallback(() => {
+    setStartSheetMode('choose');
+    setStartSheetOpen(true);
+    resetStart();
+  }, [resetStart]);
+
+  const handleChoosePlace = useCallback(
+    (place) => {
+      if (place == null) {
+        setStartSheetMode('place-list');
+        if (nearbyPlaces.length === 0) {
+          loadOutdoorPlaces({ excludePlaceId: pendingDestination });
+        }
+        return;
+      }
+      choosePlace(place);
+      setStartSheetOpen(false);
+      setStartSheetMode('choose');
+    },
+    [choosePlace, nearbyPlaces.length, loadOutdoorPlaces, pendingDestination]
+  );
+
+  const handleUseGps = useCallback(() => {
+    setStartSheetOpen(false);
+    forgetStart();
+  }, [forgetStart]);
+
+  const handleImInside = useCallback(() => {
+    setStartSheetOpen(false);
+    setDoorPickerOpen(true);
+  }, []);
+
+  const handleDoorPicked = useCallback(
+    (door) => {
+      setDoorPickerOpen(false);
+      choosePlace(door);
+      if (pendingDestination != null) {
+        beginRoute(
+          {
+            placeId: door.id,
+            placeName: door.name,
+            buildingName: door.building_name || null,
+            level: door.level || null,
+          },
+          pendingDestination
+        );
+        navigatingRef.current = false;
+        setPendingDestination(null);
+      }
+    },
+    [choosePlace, pendingDestination, beginRoute]
+  );
+
+  const handleInsideYes = useCallback(() => {
+    setDoorPickerOpen(true);
+  }, []);
+
+  const handleInsideNo = useCallback(() => {
+    const dest = pendingDestination;
+    if (dest == null) {
+      navigatingRef.current = false;
+      resetStart();
+      return;
+    }
+    const resolved = confirmOutside();
+    if (resolved) {
+      beginRoute(resolved, dest);
+    }
+    navigatingRef.current = false;
+    setPendingDestination(null);
+  }, [pendingDestination, confirmOutside, beginRoute, resetStart]);
+
+  const handleInsideDismiss = useCallback(() => {
+    navigatingRef.current = false;
+    setPendingDestination(null);
+    resetStart();
+  }, [resetStart]);
+
+  const showSearchResults = isSearching;
+
+  return (
+    <>
+      <View style={styles.container}>
+        <SearchBar
+          value={query}
+          onChangeText={setQuery}
+          onSubmit={tryResolveSentence}
+          placeholder={t('home.searchPlaceholder')}
+          loading={loading && !error && isSearching}
+        />
+
+        <FromChip start={start} onPress={openStartSheet} />
+
+        <TouchableOpacity
+          style={styles.scanButton}
+          onPress={() => router.push('/scan')}
+          accessibilityRole="button"
+          accessibilityLabel={t('qr.scanButton')}
+        >
+          <MaterialIcons
+            name="qr-code-scanner"
+            size={20}
+            color={COLORS.primary}
+          />
+          <Text style={styles.scanButtonText}>{t('qr.scanButton')}</Text>
+        </TouchableOpacity>
+
+        {nextClass ? (
+          <NextClassBanner
+            entry={nextClass.entry}
+            startsInSeconds={nextClass.startsInSeconds}
+            onNavigate={navigateToNextClass}
+            onViewTimetable={openTimetable}
+          />
+        ) : null}
+
+        {showSearchResults ? (
+          <>
+            <CategoryChips
+              selected={category}
+              onSelect={setCategory}
+              counts={categoryCounts}
+            />
+            {error ? (
+              <View style={styles.state}>
+                <Text style={styles.errorText}>{error}</Text>
+              </View>
+            ) : results.length === 0 && !loading ? (
+              <View style={styles.state}>
+                <Text style={styles.emptyText}>{t('common.noResults')}</Text>
+              </View>
+            ) : (
+              <FlatList
+                data={results}
+                keyExtractor={(item) => String(item.id)}
+                renderItem={({ item }) => (
+                  <PlaceCard place={item} onPress={() => openPlace(item)} />
+                )}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.listContent}
+              />
+            )}
+            {loading && results.length === 0 ? (
+              <View style={styles.state}>
+                <ActivityIndicator color={COLORS.textMuted} />
+              </View>
+            ) : null}
+          </>
+        ) : (
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.scrollContent}
+          >
+            <View style={styles.chipsWrapper}>
+              <Text style={styles.sectionTitle}>
+                {t('home.categoriesTitle')}
+              </Text>
+              <CategoryChips
+                selected={null}
+                onSelect={setCategory}
+                counts={categoryCounts}
+              />
+            </View>
+
+            <RecentStrip
+              recents={recents}
+              favorites={favorites}
+              onPress={openPlace}
+            />
+
+            <PlacesGrid
+              places={homePlaces}
+              onPressPlace={openPlace}
+              onExploreAll={openExplore}
+            />
+          </ScrollView>
+        )}
+      </View>
+
+      <StartingPointSheet
+        visible={startSheetOpen}
+        places={nearbyPlaces}
+        mode={startSheetMode}
+        onChoose={handleChoosePlace}
+        onUseGps={handleUseGps}
+        onImInside={handleImInside}
+        onCancel={() => {
+          setStartSheetOpen(false);
+          setStartSheetMode('choose');
+        }}
+      />
+
+      <DoorPickerSheet
+        visible={doorPickerOpen}
+        buildingName={suspiciousBuilding}
+        onPick={handleDoorPicked}
+        onCancel={() => setDoorPickerOpen(false)}
+      />
+
+      <AreYouInsideSheet
+        visible={startState === 'askIndoor'}
+        buildingName={suspiciousBuilding}
+        onYes={handleInsideYes}
+        onNo={handleInsideNo}
+        onCancel={handleInsideDismiss}
+      />
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  scanButton: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: SPACING.md,
+    marginBottom: SPACING.sm,
+    paddingHorizontal: 14,
+    minHeight: TOUCH.minHeight - 8,
+    borderRadius: 24,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.background,
+  },
+  scanButtonText: {
+    marginLeft: 8,
+    color: COLORS.primary,
+    fontSize: FONT_SIZE.body,
+    fontWeight: '600',
+  },
+  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
+  scroll: { flex: 1 },
+  scrollContent: { paddingBottom: SPACING.xl },
+  chipsWrapper: { marginTop: SPACING.sm },
+  sectionTitle: {
+    fontSize: FONT_SIZE.small,
+    color: COLORS.textMuted,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+  },
+  state: {
+    paddingVertical: 40,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+  errorText: {
+    color: COLORS.danger,
+    fontSize: FONT_SIZE.body,
+    textAlign: 'center',
+  },
+  emptyText: {
+    color: COLORS.textMuted,
+    fontSize: FONT_SIZE.body,
+    textAlign: 'center',
+  },
+  listContent: { paddingBottom: 32 },
+});
+
+
+
+
+
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\(tabs)\settings.jsx ---
+
+// Settings screen.
+
+import {
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+
+import { useSettings } from '@/context/SettingsContext';
+import { AVAILABLE_LANGUAGES, t } from '@/i18n';
+import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
+
+export default function SettingsScreen() {
+  const { settings, updateSetting } = useSettings();
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.contentContainer}
+    >
+      <Section title={t('settings.language')}>
+        <View style={styles.segmented}>
+          {AVAILABLE_LANGUAGES.map((lang) => (
+            <SegmentButton
+              key={lang.code}
+              label={lang.label}
+              active={settings.language === lang.code}
+              onPress={() => updateSetting('language', lang.code)}
+            />
+          ))}
+        </View>
+        <Text style={styles.hint}>{t('settings.languageDescription')}</Text>
+      </Section>
+
+      <Section title={t('settings.voice')}>
+        <Row
+          label={t('settings.speakInstructions')}
+          description={t('settings.voiceDescription')}
+        >
+          <Switch
+            value={settings.voiceEnabled}
+            onValueChange={(v) => updateSetting('voiceEnabled', v)}
+            accessibilityLabel={t('settings.speakInstructions')}
+          />
+        </Row>
+      </Section>
+
+      <Section title={t('settings.accessibility')}>
+        <Row
+          label={t('settings.largeText')}
+          description={t('settings.largeTextDescription')}
+        >
+          <Switch
+            value={settings.largeText}
+            onValueChange={(v) => updateSetting('largeText', v)}
+            accessibilityLabel={t('settings.largeText')}
+          />
+        </Row>
+        <Row
+          label={t('settings.haptics')}
+          description={t('settings.hapticsDescription')}
+        >
+          <Switch
+            value={settings.hapticsEnabled}
+            onValueChange={(v) => updateSetting('hapticsEnabled', v)}
+            accessibilityLabel={t('settings.haptics')}
+          />
+        </Row>
+        <Row
+          label={t('settings.reduceMotion')}
+          description={t('settings.reduceMotionDescription')}
+        >
+          <Switch
+            value={settings.reduceMotion}
+            onValueChange={(v) => updateSetting('reduceMotion', v)}
+            accessibilityLabel={t('settings.reduceMotion')}
+          />
+        </Row>
+        <Row
+          label={t('settings.indoorNavigation')}
+          description={t('settings.indoorNavigationDescription')}
+        >
+          <Switch
+            value={settings.indoorsEnabled}
+            onValueChange={(v) => updateSetting('indoorsEnabled', v)}
+            accessibilityLabel={t('settings.indoorNavigation')}
+          />
+        </Row>
+        <Row
+          label={t('settings.floorSwitcher')}
+          description={t('settings.floorSwitcherDescription')}
+        >
+          <Switch
+            value={settings.showFloorSwitcher}
+            onValueChange={(v) => updateSetting('showFloorSwitcher', v)}
+            accessibilityLabel={t('settings.floorSwitcher')}
+          />
+        </Row>
+      </Section>
+
+      <Section title={t('settings.wifi')}>
+        <Row
+          label={t('settings.wifiNotifications')}
+          description={t('settings.wifiDescription')}
+        >
+          <Switch
+            value={settings.wifiProximityEnabled}
+            onValueChange={(v) => updateSetting('wifiProximityEnabled', v)}
+            accessibilityLabel={t('settings.wifiNotifications')}
+          />
+        </Row>
+      </Section>
+
+      <Section title={t('settings.units')}>
+        <View style={styles.segmented}>
+          <SegmentButton
+            label={t('settings.unitsMetric')}
+            active={settings.units === 'metric'}
+            onPress={() => updateSetting('units', 'metric')}
+          />
+          <SegmentButton
+            label={t('settings.unitsImperial')}
+            active={settings.units === 'imperial'}
+            onPress={() => updateSetting('units', 'imperial')}
+          />
+        </View>
+      </Section>
+
+      <View style={styles.footer}>
+        <Text style={styles.footerText}>
+          {t('settings.version', { version: '0.20.0' })}
+        </Text>
+      </View>
+    </ScrollView>
+  );
+}
+
+function Section({ title, children }) {
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {children}
+    </View>
+  );
+}
+
+function Row({ label, description, children }) {
+  return (
+    <View style={styles.row}>
+      <View style={styles.rowText}>
+        <Text style={styles.rowLabel}>{label}</Text>
+        {description ? (
+          <Text style={styles.rowDescription}>{description}</Text>
+        ) : null}
+      </View>
+      {children}
+    </View>
+  );
+}
+
+function SegmentButton({ label, active, onPress }) {
+  return (
+    <TouchableOpacity
+      style={[styles.segment, active && styles.segmentActive]}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      accessibilityLabel={label}
+    >
+      <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
+  contentContainer: { paddingBottom: SPACING.xl },
+  section: {
+    backgroundColor: COLORS.background,
+    marginTop: SPACING.md,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
+  },
+  sectionTitle: {
+    fontSize: FONT_SIZE.small,
+    color: COLORS.textMuted,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: SPACING.md,
+  },
+  hint: {
+    fontSize: FONT_SIZE.small,
+    color: COLORS.textFaint,
+    marginTop: SPACING.sm,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: SPACING.sm,
+  },
+  rowText: { flex: 1, paddingRight: SPACING.md },
+  rowLabel: { fontSize: FONT_SIZE.body, color: COLORS.text },
+  rowDescription: {
+    fontSize: FONT_SIZE.small,
+    color: COLORS.textMuted,
+    marginTop: 2,
+  },
+  segmented: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.borderSubtle,
+    borderRadius: 10,
+    padding: 3,
+  },
+  segment: {
+    flex: 1,
+    paddingVertical: 12,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: RADIUS.sm,
+  },
+  segmentActive: { backgroundColor: COLORS.background },
+  segmentText: { fontSize: FONT_SIZE.body, color: COLORS.textMuted },
+  segmentTextActive: { color: COLORS.text, fontWeight: '600' },
+  footer: { alignItems: 'center', padding: SPACING.xl },
+  footerText: { color: COLORS.textFaint, fontSize: FONT_SIZE.small },
+});
+
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\(tabs)\timetable.jsx ---
+
+// The timetable screen. Shows one day at a time, with day tabs
+// across the top. If no program/year is stored, shows the picker
+// inline.
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { router, Stack } from 'expo-router';
+
+import { ProgramYearPicker } from '@/components/ProgramYearPicker';
+import { TimetableRow } from '@/components/TimetableRow';
+import { useTimetableSelection } from '@/hooks/useTimetableSelection';
+import { getWeek } from '@/services/timetable';
+import { setRouteRequest } from '@/services/routeRequest';
+import { t } from '@/i18n';
+import {
+  DAY_LABEL_KEYS,
+  DAY_NAMES,
+  DAY_SHORT_LABEL_KEYS,
+  WEEKDAYS,
+} from '@/constants/timetable';
+import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+
+export default function TimetableScreen() {
+  const { programYearId, setSelection } = useTimetableSelection();
+
+  const [entries, setEntries] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [selectedDay, setSelectedDay] = useState(() => {
+    const today = new Date().getDay(); // 0 = Sunday in JS
+    // Convert JS day (0=Sun) to our day (0=Mon). Sat/Sun → Monday.
+    const mondayBased = (today + 6) % 7;
+    return mondayBased <= 4 ? mondayBased : 0;
+  });
+
+  const loadWeek = useCallback(async () => {
+    if (!programYearId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await getWeek(programYearId);
+      setEntries(data.entries || []);
+    } catch (err) {
+      setError(err.message || t('common.error'));
+    } finally {
+      setLoading(false);
+    }
+  }, [programYearId]);
+
+  useEffect(() => {
+    loadWeek();
+  }, [loadWeek]);
+
+  // Filter entries for the selected day.
+  const dayEntries = useMemo(
+    () => entries.filter((e) => e.day_of_week === selectedDay),
+    [entries, selectedDay]
+  );
+
+  // Open the venue's place detail, or route directly to it.
+  const openVenue = useCallback((entry) => {
+    if (entry.venue_place_id == null) return;
+    router.push(`/place/${entry.venue_place_id}`);
+  }, []);
+
+  // If no selection yet, show the picker first.
+  if (!programYearId) {
+    return (
+      <>
+        <Stack.Screen options={{ title: t('timetable.title') }} />
+        <View style={styles.pickerWrapper}>
+          <Text style={styles.pickerIntro}>
+            {t('timetable.picker.intro')}
+          </Text>
+          <ProgramYearPicker onSelect={setSelection} />
+        </View>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Stack.Screen options={{ title: t('timetable.title') }} />
+      <View style={styles.container}>
+        {/* Day tabs */}
+        <View style={styles.tabsWrapper}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabsRow}
+          >
+            {WEEKDAYS.map((d) => {
+              const active = selectedDay === d;
+              return (
+                <TouchableOpacity
+                  key={d}
+                  style={[styles.tab, active && styles.tabActive]}
+                  onPress={() => setSelectedDay(d)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                >
+                  <Text
+                    style={[styles.tabText, active && styles.tabTextActive]}
+                  >
+                    {t(DAY_SHORT_LABEL_KEYS[d])}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* Day header */}
+        <View style={styles.dayHeader}>
+          <Text style={styles.dayHeaderText}>
+            {t(DAY_LABEL_KEYS[selectedDay])}
+          </Text>
+          {dayEntries.length > 0 ? (
+            <Text style={styles.dayHeaderCount}>
+              {t('timetable.periodsCount', { count: dayEntries.length })}
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Content */}
+        {loading ? (
+          <View style={styles.state}>
+            <ActivityIndicator color={COLORS.textMuted} />
+          </View>
+        ) : error ? (
+          <View style={styles.state}>
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : dayEntries.length === 0 ? (
+          <View style={styles.state}>
+            <Text style={styles.emptyText}>
+              {t('timetable.noClasses')}
+            </Text>
+          </View>
+        ) : (
+          <ScrollView style={styles.list}>
+            {dayEntries.map((entry) => (
+              <TimetableRow
+                key={entry.id}
+                entry={entry}
+                onPress={openVenue}
+              />
+            ))}
+          </ScrollView>
+        )}
+      </View>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: COLORS.background },
+  pickerWrapper: {
+    flex: 1,
+    padding: SPACING.md,
+    backgroundColor: COLORS.background,
+  },
+  pickerIntro: {
+    fontSize: FONT_SIZE.body,
+    color: COLORS.textMuted,
+    marginBottom: SPACING.md,
+  },
+  tabsWrapper: {
+    backgroundColor: COLORS.backgroundSubtle,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+    flexGrow: 0,
+  },
+  tabsRow: {
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.sm,
+    gap: SPACING.sm,
+  },
+  tab: {
+    paddingHorizontal: 16,
+    height: 36,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 54,
+  },
+  tabActive: {
+    backgroundColor: COLORS.primaryDark,
+    borderColor: COLORS.primaryDark,
+  },
+  tabText: {
+    fontSize: FONT_SIZE.small + 1,
+    color: COLORS.text,
+    fontWeight: '600',
+  },
+  tabTextActive: { color: '#ffffff' },
+  dayHeader: {
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.sm,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+  },
+  dayHeaderText: {
+    fontSize: FONT_SIZE.large,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  dayHeaderCount: {
+    fontSize: FONT_SIZE.small,
+    color: COLORS.textMuted,
+  },
+  list: { flex: 1 },
+  state: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: SPACING.lg,
+  },
+  emptyText: {
+    fontSize: FONT_SIZE.body,
+    color: COLORS.textMuted,
+    textAlign: 'center',
+  },
+  errorText: {
+    fontSize: FONT_SIZE.body,
+    color: COLORS.danger,
+    textAlign: 'center',
+  },
+});
+
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\(tabs)\_layout.jsx ---
+
+
+// The bottom tab bar: Home, Timetable, Explore, Settings.
+//
+// This folder, "(tabs)", is an Expo Router group. The brackets mean it
+// does not appear in the address, so the screens keep their old paths
+// (/, /timetable, /explore, /settings) and every existing
+// router.push('/explore') and deep link still works.
+//
+// Screens that should cover the whole display, with no tab bar (place,
+// route preview, walking, arrival, chat, QR scan, onboarding), stay in the
+// root layout, one level above this one.
+
+import { Platform } from 'react-native';
+import { Tabs } from 'expo-router/js-tabs';
+import { MaterialIcons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { COLORS, FONT_SIZE } from '@/constants/theme';
+import { ICONS } from '@/constants/icons';
+import { headerOptions } from '@/constants/headerOptions';
+import { t } from '@/i18n';
+
+function tabIcon(name) {
+  // eslint-disable-next-line react/display-name
+  return ({ color, size }) => (
+    <MaterialIcons name={name} size={size} color={color} />
+  );
+}
+
+export default function TabsLayout() {
+  const insets = useSafeAreaInsets();
+
+  // On the phone app the tab bar grows by itself to make room for the
+  // system gesture bar. In a browser there is no such space, so the
+  // labels were cut off at the bottom. Give the web bar an explicit
+  // height with room for the labels (plus the home-indicator space on an
+  // installed iPhone web app).
+  const webTabBar =
+    Platform.OS === 'web'
+      ? {
+          height: 68 + insets.bottom,
+          paddingTop: 6,
+          paddingBottom: 8 + insets.bottom,
+        }
+      : null;
+
+  return (
+    <Tabs
+      screenOptions={{
+        // Same header as the other screens (green on the phone, white on the web).
+        ...headerOptions,
+        sceneStyle: { backgroundColor: COLORS.backgroundSubtle },
+
+        tabBarActiveTintColor: COLORS.primary,
+        tabBarInactiveTintColor: COLORS.textMuted,
+        tabBarStyle: {
+          backgroundColor: COLORS.background,
+          borderTopColor: COLORS.border,
+          ...webTabBar,
+        },
+        tabBarLabelStyle: { fontSize: FONT_SIZE.small, fontWeight: '600' },
+      }}
+    >
+      <Tabs.Screen
+        name="index"
+        options={{
+          title: 'Campus Navigation',
+          tabBarLabel: t('tabs.home'),
+          tabBarIcon: tabIcon(ICONS.home),
+        }}
+      />
+      <Tabs.Screen
+        name="timetable"
+        options={{
+          title: t('timetable.title'),
+          tabBarLabel: t('timetable.title'),
+          tabBarIcon: tabIcon('calendar-today'),
+        }}
+      />
+      <Tabs.Screen
+        name="explore"
+        options={{
+          title: t('explore.title'),
+          tabBarLabel: t('explore.title'),
+          tabBarIcon: tabIcon(ICONS.compass),
+        }}
+      />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: t('settings.title'),
+          tabBarLabel: t('settings.title'),
+          tabBarIcon: tabIcon(ICONS.settings),
+        }}
+      />
+    </Tabs>
+  );
+}
+
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\+not-found.jsx ---
 
 // Shown when a route in the app doesn't match any screen.
@@ -34371,859 +36205,6 @@ const styles = StyleSheet.create({
 });
 
 
---- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\explore.jsx ---
-
-// Explore screen.
-//
-// A visual browse of the whole campus. Featured places (landmarks)
-// up top, intent chips below, then a photo grid of buildings and
-// outdoor places.
-//
-// The grid deliberately excludes indoor rooms and doors: they have
-// no photos, and they're reachable through the building they're in.
-// Tapping a building opens its place-detail, which has a "See all
-// rooms" button leading to a dedicated rooms screen.
-
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { router, Stack } from 'expo-router';
-
-import { IntentChips } from '@/components/IntentChips';
-import { FeaturedStrip } from '@/components/FeaturedStrip';
-import { ExploreGridCard } from '@/components/ExploreGridCard';
-import { listBuildings, listPlaces, getPlaceTags } from '@/services/api';
-import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
-
-const FEATURED_LIMIT = 5;
-
-export default function ExploreScreen() {
-  const [intent, setIntent] = useState(null);
-  const [intentCounts, setIntentCounts] = useState(null);
-
-  const [featured, setFeatured] = useState([]);
-  const [places, setPlaces] = useState([]);
-  const [roomCounts, setRoomCounts] = useState({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  // Load featured places, room counts, and intent counts once.
-  // These don't change with the intent filter.
-  useEffect(() => {
-    let cancelled = false;
-
-    listPlaces({ kind: 'outdoor', limit: 2000 })
-      .then((data) => {
-        if (cancelled) return;
-        const landmarks = data.filter((p) => p.is_landmark);
-        setFeatured(landmarks.slice(0, FEATURED_LIMIT));
-      })
-      .catch(() => {
-        if (!cancelled) setFeatured([]);
-      });
-
-    listBuildings()
-      .then((buildings) => {
-        if (cancelled) return;
-        const counts = {};
-        for (const b of buildings) {
-          counts[b.id] = b.room_count;
-        }
-        setRoomCounts(counts);
-      })
-      .catch(() => {
-        if (!cancelled) setRoomCounts({});
-      });
-
-    getPlaceTags()
-      .then((tags) => {
-        if (!cancelled) setIntentCounts(tags.intents || {});
-      })
-      .catch(() => {
-        if (!cancelled) setIntentCounts(null);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Load the grid whenever the intent filter changes.
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-
-    listPlaces({
-      kind: 'outdoor',
-      intent: intent || undefined,
-      limit: 2000,
-    })
-      .then((data) => {
-        if (!cancelled) setPlaces(data);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err.message || t('common.error'));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [intent]);
-
-  const openPlace = useCallback((place) => {
-    router.push(`/place/${place.id}`);
-  }, []);
-
-  const chooseIntent = useCallback((next) => {
-    setIntent(next);
-  }, []);
-
-  // Convert the flat list of places into rows of 2 for the grid.
-  const gridRows = useMemo(() => {
-    const rows = [];
-    for (let i = 0; i < places.length; i += 2) {
-      rows.push(places.slice(i, i + 2));
-    }
-    return rows;
-  }, [places]);
-
-  const hasActiveFilter = intent !== null;
-
-  return (
-    <>
-      <Stack.Screen options={{ title: t('explore.title') }} />
-      <View style={styles.container}>
-        {!hasActiveFilter ? (
-          <FeaturedStrip
-            places={featured}
-            onPress={openPlace}
-            roomCounts={roomCounts}
-          />
-        ) : null}
-
-        <View style={styles.chipsWrapper}>
-          <IntentChips
-            selected={intent}
-            onSelect={chooseIntent}
-            counts={intentCounts}
-          />
-        </View>
-
-        {error ? (
-          <View style={styles.state}>
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        ) : loading && places.length === 0 ? (
-          <View style={styles.state}>
-            <ActivityIndicator color={COLORS.textMuted} />
-          </View>
-        ) : places.length === 0 ? (
-          <View style={styles.state}>
-            <Text style={styles.emptyText}>{t('common.noResults')}</Text>
-          </View>
-        ) : (
-          <FlatList
-            data={gridRows}
-            keyExtractor={(row, i) => `row-${i}`}
-            renderItem={({ item: row }) => (
-              <View style={styles.gridRow}>
-                {row.map((place) => (
-                  <ExploreGridCard
-                    key={place.id}
-                    place={place}
-                    roomCount={roomCounts[place.id]}
-                    onPress={() => openPlace(place)}
-                  />
-                ))}
-                {row.length === 1 ? <View style={styles.gridFiller} /> : null}
-              </View>
-            )}
-            contentContainerStyle={styles.listContent}
-          />
-        )}
-      </View>
-    </>
-  );
-}
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
-  chipsWrapper: {
-    backgroundColor: COLORS.background,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
-    paddingBottom: SPACING.sm,
-  },
-  gridRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    marginBottom: SPACING.sm,
-  },
-  gridFiller: { flex: 1 },
-  listContent: { paddingTop: SPACING.md, paddingBottom: SPACING.xl },
-  state: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: SPACING.lg,
-  },
-  errorText: {
-    color: COLORS.danger,
-    fontSize: FONT_SIZE.body,
-    textAlign: 'center',
-  },
-  emptyText: {
-    color: COLORS.textMuted,
-    fontSize: FONT_SIZE.body,
-    textAlign: 'center',
-  },
-});
-
-
-
---- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\index.jsx ---
-
-// Home screen.
-
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Link, router, Stack } from 'expo-router';
-import { MaterialIcons } from '@expo/vector-icons';
-
-import { SearchBar } from '@/components/SearchBar';
-import { PlaceCard } from '@/components/PlaceCard';
-import { CategoryChips } from '@/components/CategoryChips';
-import { FeatureCard } from '@/components/FeatureCard';
-import { RecentStrip } from '@/components/RecentStrip';
-import { NextClassBanner } from '@/components/NextClassBanner';
-import { FromChip } from '@/components/FromChip';
-import { StartingPointSheet } from '@/components/StartingPointSheet';
-import { AreYouInsideSheet } from '@/components/AreYouInsideSheet';
-import { DoorPickerSheet } from '@/components/DoorPickerSheet';
-import { useDebounce } from '@/hooks/useDebounce';
-import { useSettings } from '@/context/SettingsContext';
-import { useStartingPoint } from '@/hooks/useStartingPoint';
-import { setRouteRequest } from '@/services/routeRequest';
-import { clearStart } from '@/services/startStore';
-import {
-  extractDestination,
-  getPlaceTags,
-  listPlaces,
-  listRecents,
-  listFavorites,
-} from '@/services/api';
-import { getWeek } from '@/services/timetable';
-import { t } from '@/i18n';
-import { SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '@/constants/config';
-import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
-import { ICONS } from '@/constants/icons';
-
-const BANNER_WINDOW_S = 30 * 60;
-const BANNER_TICK_MS = 60 * 1000;
-
-export default function HomeScreen() {
-  const { settings, loaded } = useSettings();
-
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState(null);
-  const [categoryCounts, setCategoryCounts] = useState(null);
-  const [results, setResults] = useState([]);
-  const [recents, setRecents] = useState([]);
-  const [favorites, setFavorites] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-
-  const [weekEntries, setWeekEntries] = useState([]);
-  const [nextClass, setNextClass] = useState(null);
-  const [, setTick] = useState(0);
-
-  const [startSheetOpen, setStartSheetOpen] = useState(false);
-  const [startSheetMode, setStartSheetMode] = useState('choose');
-  const [doorPickerOpen, setDoorPickerOpen] = useState(false);
-  const [pendingDestination, setPendingDestination] = useState(null);
-
-  const navigatingRef = useRef(false);
-
-  const {
-    state: startState,
-    start,
-    nearbyPlaces,
-    suspiciousBuilding,
-    resolveStart,
-    choosePlace,
-    confirmOutside,
-    loadOutdoorPlaces,
-    forgetStart,
-    reset: resetStart,
-  } = useStartingPoint();
-
-  const debouncedQuery = useDebounce(query, SEARCH_DEBOUNCE_MS);
-  const isSearching = debouncedQuery.length > 0 || category !== null;
-
-  useEffect(() => {
-    if (loaded && !settings.hasSeenOnboarding) {
-      router.replace('/onboarding');
-    }
-  }, [loaded, settings.hasSeenOnboarding]);
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      listRecents({ limit: 10 }).catch(() => []),
-      listFavorites().catch(() => []),
-    ]).then(([r, f]) => {
-      if (!cancelled) {
-        setRecents(r);
-        setFavorites(f);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    getPlaceTags()
-      .then((tags) => {
-        if (!cancelled) setCategoryCounts(tags.categories || {});
-      })
-      .catch(() => {
-        if (!cancelled) setCategoryCounts(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    const programYearId = settings.programYearId;
-    if (!programYearId) {
-      setWeekEntries([]);
-      setNextClass(null);
-      return;
-    }
-    let cancelled = false;
-    getWeek(programYearId)
-      .then((data) => {
-        if (!cancelled) setWeekEntries(data.entries || []);
-      })
-      .catch(() => {
-        if (!cancelled) setWeekEntries([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [settings.programYearId]);
-
-  useEffect(() => {
-    function computeNext() {
-      if (!weekEntries.length) {
-        setNextClass(null);
-        return;
-      }
-      const now = new Date();
-      const todayDow = (now.getDay() + 6) % 7;
-      let bestEntry = null;
-      let bestDelta = null;
-
-      for (const entry of weekEntries) {
-        const daysAhead = (entry.day_of_week - todayDow + 7) % 7;
-        const [hh, mm] = entry.start_time.split(':').map(Number);
-        const startTime = new Date(now);
-        startTime.setDate(startTime.getDate() + daysAhead);
-        startTime.setHours(hh, mm, 0, 0);
-        const deltaSec = (startTime - now) / 1000;
-        if (deltaSec < 0) continue;
-        if (deltaSec > BANNER_WINDOW_S) continue;
-        if (bestDelta === null || deltaSec < bestDelta) {
-          bestDelta = deltaSec;
-          bestEntry = entry;
-        }
-      }
-
-      if (bestEntry) {
-        setNextClass({ entry: bestEntry, startsInSeconds: bestDelta });
-      } else {
-        setNextClass(null);
-      }
-    }
-    computeNext();
-    const id = setInterval(() => {
-      computeNext();
-      setTick((n) => n + 1);
-    }, BANNER_TICK_MS);
-    return () => clearInterval(id);
-  }, [weekEntries]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoading(true);
-      setError(null);
-      try {
-        const places = await listPlaces({
-          q: debouncedQuery || undefined,
-          category: category || undefined,
-          limit: SEARCH_RESULT_LIMIT,
-        });
-        if (!cancelled) setResults(places);
-      } catch (err) {
-        if (!cancelled) setError(err.message || t('common.error'));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [debouncedQuery, category]);
-
-  const openPlace = useCallback((place) => {
-    const id = place?.id ?? place?.place_id;
-    if (id == null) return;
-    router.push(`/place/${id}`);
-  }, []);
-
-  const openExplore = useCallback(() => {
-    router.push('/explore');
-  }, []);
-
-  const openTimetable = useCallback(() => {
-    router.push('/timetable');
-  }, []);
-
-  // Perform a route from a resolved start to a destination.
-  //
-  // placeId is checked FIRST. A deliberately chosen start (a room,
-  // door, or place) has both a placeId and coordinates. If we check
-  // coordinates first, we send the start as raw lat/lon, and the
-  // backend snaps it to the nearest outdoor path node — losing the
-  // room the student actually picked. Coordinates are only used
-  // when there is no placeId, which means the start is a live GPS
-  // fix.
-  const beginRoute = useCallback((resolvedStart, destId) => {
-    if (!resolvedStart || !destId) {
-      return false;
-    }
-    if (resolvedStart.placeId != null) {
-      setRouteRequest({
-        fromId: resolvedStart.placeId,
-        toId: destId,
-      });
-    } else if (resolvedStart.lat != null && resolvedStart.lon != null) {
-      setRouteRequest({
-        fromLat: resolvedStart.lat,
-        fromLon: resolvedStart.lon,
-        fromAccuracyM: resolvedStart.accuracyM,
-        toId: destId,
-      });
-    } else {
-      return false;
-    }
-
-    clearStart();
-    router.push('/route-preview');
-    return true;
-  }, []);
-
-  const startRouteToDestination = useCallback(
-    async (destId) => {
-      if (navigatingRef.current) return;
-      navigatingRef.current = true;
-      setPendingDestination(destId);
-
-      try {
-        const result = await resolveStart({ destinationPlaceId: destId });
-
-        switch (result.status) {
-          case 'ok':
-          case 'ok_place':
-            beginRoute(result.start, destId);
-            navigatingRef.current = false;
-            setPendingDestination(null);
-            return;
-
-          case 'ask':
-            return;
-
-          case 'pick':
-            setStartSheetMode('place-list');
-            setStartSheetOpen(true);
-            return;
-
-          case 'denied':
-            if (result.reason === 'permission_denied') {
-              setError(t('start.permissionDenied'));
-            } else {
-              setError(t('common.error'));
-            }
-            navigatingRef.current = false;
-            setPendingDestination(null);
-            return;
-
-          default:
-            navigatingRef.current = false;
-            setPendingDestination(null);
-            return;
-        }
-      } catch (err) {
-        setError(err.message || t('common.error'));
-        navigatingRef.current = false;
-        setPendingDestination(null);
-      }
-    },
-    [resolveStart, beginRoute]
-  );
-
-  const navigateToNextClass = useCallback(
-    async (entry) => {
-      if (entry.venue_place_id == null) return;
-      await startRouteToDestination(entry.venue_place_id);
-    },
-    [startRouteToDestination]
-  );
-
-  const tryResolveSentence = useCallback(async () => {
-    const text = query.trim();
-    if (!text || text.length < 5) return;
-    if (text.split(/\s+/).length < 3) return;
-    if (navigatingRef.current) return;
-
-    try {
-      const extracted = await extractDestination(text);
-      if (!extracted.matched) return;
-      await startRouteToDestination(extracted.place_id);
-    } catch {
-      // Silent.
-    }
-  }, [query, startRouteToDestination]);
-
-  const openStartSheet = useCallback(() => {
-    setStartSheetMode('choose');
-    setStartSheetOpen(true);
-    resetStart();
-  }, [resetStart]);
-
-  const handleChoosePlace = useCallback(
-    (place) => {
-      if (place == null) {
-        setStartSheetMode('place-list');
-        if (nearbyPlaces.length === 0) {
-          loadOutdoorPlaces({ excludePlaceId: pendingDestination });
-        }
-        return;
-      }
-      choosePlace(place);
-      setStartSheetOpen(false);
-      setStartSheetMode('choose');
-    },
-    [choosePlace, nearbyPlaces.length, loadOutdoorPlaces, pendingDestination]
-  );
-
-  const handleUseGps = useCallback(() => {
-    setStartSheetOpen(false);
-    forgetStart();
-  }, [forgetStart]);
-
-  const handleImInside = useCallback(() => {
-    setStartSheetOpen(false);
-    setDoorPickerOpen(true);
-  }, []);
-
-  const handleDoorPicked = useCallback(
-    (door) => {
-      setDoorPickerOpen(false);
-      choosePlace(door);
-      if (pendingDestination != null) {
-        beginRoute(
-          {
-            placeId: door.id,
-            placeName: door.name,
-            buildingName: door.building_name || null,
-            level: door.level || null,
-          },
-          pendingDestination
-        );
-        navigatingRef.current = false;
-        setPendingDestination(null);
-      }
-    },
-    [choosePlace, pendingDestination, beginRoute]
-  );
-
-  const handleInsideYes = useCallback(() => {
-    setDoorPickerOpen(true);
-  }, []);
-
-  const handleInsideNo = useCallback(() => {
-    const dest = pendingDestination;
-    if (dest == null) {
-      navigatingRef.current = false;
-      resetStart();
-      return;
-    }
-    const resolved = confirmOutside();
-    if (resolved) {
-      beginRoute(resolved, dest);
-    }
-    navigatingRef.current = false;
-    setPendingDestination(null);
-  }, [pendingDestination, confirmOutside, beginRoute, resetStart]);
-
-  const handleInsideDismiss = useCallback(() => {
-    navigatingRef.current = false;
-    setPendingDestination(null);
-    resetStart();
-  }, [resetStart]);
-
-  const showSearchResults = isSearching;
-
-  const headerRight = useCallback(
-    () => (
-      <View style={styles.headerButtons}>
-        <TouchableOpacity
-          onPress={openTimetable}
-          style={styles.headerButton}
-          accessibilityRole="button"
-          accessibilityLabel={t('timetable.title')}
-        >
-          <MaterialIcons name="calendar-today" size={22} color={COLORS.headerText} />
-        </TouchableOpacity>
-        <Link href="/settings" asChild>
-          <TouchableOpacity
-            style={styles.headerButton}
-            accessibilityRole="button"
-            accessibilityLabel="Settings"
-          >
-            <MaterialIcons name={ICONS.settings} size={22} color={COLORS.headerText} />
-          </TouchableOpacity>
-        </Link>
-      </View>
-    ),
-    [openTimetable]
-  );
-
-  return (
-    <>
-      <Stack.Screen options={{ headerRight }} />
-      <View style={styles.container}>
-        <SearchBar
-          value={query}
-          onChangeText={setQuery}
-          onSubmit={tryResolveSentence}
-          placeholder={t('home.searchPlaceholder')}
-          loading={loading && !error && isSearching}
-        />
-
-        <FromChip start={start} onPress={openStartSheet} />
-
-        <TouchableOpacity
-          style={styles.scanButton}
-          onPress={() => router.push('/scan')}
-          accessibilityRole="button"
-          accessibilityLabel={t('qr.scanButton')}
-        >
-          <MaterialIcons
-            name="qr-code-scanner"
-            size={20}
-            color={COLORS.primary}
-          />
-          <Text style={styles.scanButtonText}>{t('qr.scanButton')}</Text>
-        </TouchableOpacity>
-
-        {nextClass ? (
-          <NextClassBanner
-            entry={nextClass.entry}
-            startsInSeconds={nextClass.startsInSeconds}
-            onNavigate={navigateToNextClass}
-            onViewTimetable={openTimetable}
-          />
-        ) : null}
-
-        {showSearchResults ? (
-          <>
-            <CategoryChips
-              selected={category}
-              onSelect={setCategory}
-              counts={categoryCounts}
-            />
-            {error ? (
-              <View style={styles.state}>
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            ) : results.length === 0 && !loading ? (
-              <View style={styles.state}>
-                <Text style={styles.emptyText}>{t('common.noResults')}</Text>
-              </View>
-            ) : (
-              <FlatList
-                data={results}
-                keyExtractor={(item) => String(item.id)}
-                renderItem={({ item }) => (
-                  <PlaceCard place={item} onPress={() => openPlace(item)} />
-                )}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={styles.listContent}
-              />
-            )}
-            {loading && results.length === 0 ? (
-              <View style={styles.state}>
-                <ActivityIndicator color={COLORS.textMuted} />
-              </View>
-            ) : null}
-          </>
-        ) : (
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-          >
-            <View style={styles.chipsWrapper}>
-              <Text style={styles.sectionTitle}>
-                {t('home.categoriesTitle')}
-              </Text>
-              <CategoryChips
-                selected={null}
-                onSelect={setCategory}
-                counts={categoryCounts}
-              />
-            </View>
-
-            <View style={styles.featureRow}>
-              <FeatureCard
-                icon={ICONS.compass}
-                title={t('home.exploreTitle')}
-                description={t('home.exploreDescription')}
-                onPress={openExplore}
-              />
-            </View>
-
-            <RecentStrip
-              recents={recents}
-              favorites={favorites}
-              onPress={openPlace}
-            />
-          </ScrollView>
-        )}
-      </View>
-
-      <StartingPointSheet
-        visible={startSheetOpen}
-        places={nearbyPlaces}
-        mode={startSheetMode}
-        onChoose={handleChoosePlace}
-        onUseGps={handleUseGps}
-        onImInside={handleImInside}
-        onCancel={() => {
-          setStartSheetOpen(false);
-          setStartSheetMode('choose');
-        }}
-      />
-
-      <DoorPickerSheet
-        visible={doorPickerOpen}
-        buildingName={suspiciousBuilding}
-        onPick={handleDoorPicked}
-        onCancel={() => setDoorPickerOpen(false)}
-      />
-
-      <AreYouInsideSheet
-        visible={startState === 'askIndoor'}
-        buildingName={suspiciousBuilding}
-        onYes={handleInsideYes}
-        onNo={handleInsideNo}
-        onCancel={handleInsideDismiss}
-      />
-    </>
-  );
-}
-
-const styles = StyleSheet.create({
-  scanButton: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginLeft: SPACING.md,
-    marginBottom: SPACING.sm,
-    paddingHorizontal: 14,
-    minHeight: TOUCH.minHeight - 8,
-    borderRadius: 24,
-    borderWidth: 1.5,
-    borderColor: COLORS.primary,
-    backgroundColor: COLORS.background,
-  },
-  scanButtonText: {
-    marginLeft: 8,
-    color: COLORS.primary,
-    fontSize: FONT_SIZE.body,
-    fontWeight: '600',
-  },
-  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
-  scroll: { flex: 1 },
-  scrollContent: { paddingBottom: SPACING.xl },
-  featureRow: {
-    paddingHorizontal: SPACING.md,
-    marginTop: SPACING.md,
-  },
-  chipsWrapper: { marginTop: SPACING.sm },
-  sectionTitle: {
-    fontSize: FONT_SIZE.small,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    paddingHorizontal: SPACING.md,
-    marginBottom: SPACING.sm,
-  },
-  headerButtons: { flexDirection: 'row', alignItems: 'center' },
-  headerButton: {
-    paddingHorizontal: 10,
-    minWidth: TOUCH.minWidth,
-    minHeight: TOUCH.minHeight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  state: {
-    paddingVertical: 40,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-  },
-  errorText: {
-    color: COLORS.danger,
-    fontSize: FONT_SIZE.body,
-    textAlign: 'center',
-  },
-  emptyText: {
-    color: COLORS.textMuted,
-    fontSize: FONT_SIZE.body,
-    textAlign: 'center',
-  },
-  listContent: { paddingBottom: 32 },
-});
-
-
-
-
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\onboarding.jsx ---
 
 // Onboarding. Shown once, on first launch.
@@ -35515,6 +36496,7 @@ const styles = StyleSheet.create({
 
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\place\[id].jsx ---
+
 
 // Place detail screen.
 
@@ -35843,7 +36825,7 @@ export default function PlaceDetailScreen() {
               <MaterialIcons
                 name={favorited ? ICONS.favoriteFilled : ICONS.favoriteOutline}
                 size={22}
-                color={favorited ? COLORS.headerAccent : COLORS.headerText}
+                color={favorited ? COLORS.barAccent : COLORS.barText}
               />
             </TouchableOpacity>
           ),
@@ -36116,6 +37098,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 });
+
 
 
 
@@ -36837,491 +37820,8 @@ const styles = StyleSheet.create({
 });
 
 
---- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\settings.jsx ---
-
-// Settings screen.
-
-import {
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-
-import { useSettings } from '@/context/SettingsContext';
-import { AVAILABLE_LANGUAGES, t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
-
-export default function SettingsScreen() {
-  const { settings, updateSetting } = useSettings();
-
-  return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.contentContainer}
-    >
-      <Section title={t('settings.language')}>
-        <View style={styles.segmented}>
-          {AVAILABLE_LANGUAGES.map((lang) => (
-            <SegmentButton
-              key={lang.code}
-              label={lang.label}
-              active={settings.language === lang.code}
-              onPress={() => updateSetting('language', lang.code)}
-            />
-          ))}
-        </View>
-        <Text style={styles.hint}>{t('settings.languageDescription')}</Text>
-      </Section>
-
-      <Section title={t('settings.voice')}>
-        <Row
-          label={t('settings.speakInstructions')}
-          description={t('settings.voiceDescription')}
-        >
-          <Switch
-            value={settings.voiceEnabled}
-            onValueChange={(v) => updateSetting('voiceEnabled', v)}
-            accessibilityLabel={t('settings.speakInstructions')}
-          />
-        </Row>
-      </Section>
-
-      <Section title={t('settings.accessibility')}>
-        <Row
-          label={t('settings.largeText')}
-          description={t('settings.largeTextDescription')}
-        >
-          <Switch
-            value={settings.largeText}
-            onValueChange={(v) => updateSetting('largeText', v)}
-            accessibilityLabel={t('settings.largeText')}
-          />
-        </Row>
-        <Row
-          label={t('settings.haptics')}
-          description={t('settings.hapticsDescription')}
-        >
-          <Switch
-            value={settings.hapticsEnabled}
-            onValueChange={(v) => updateSetting('hapticsEnabled', v)}
-            accessibilityLabel={t('settings.haptics')}
-          />
-        </Row>
-        <Row
-          label={t('settings.reduceMotion')}
-          description={t('settings.reduceMotionDescription')}
-        >
-          <Switch
-            value={settings.reduceMotion}
-            onValueChange={(v) => updateSetting('reduceMotion', v)}
-            accessibilityLabel={t('settings.reduceMotion')}
-          />
-        </Row>
-        <Row
-          label={t('settings.indoorNavigation')}
-          description={t('settings.indoorNavigationDescription')}
-        >
-          <Switch
-            value={settings.indoorsEnabled}
-            onValueChange={(v) => updateSetting('indoorsEnabled', v)}
-            accessibilityLabel={t('settings.indoorNavigation')}
-          />
-        </Row>
-        <Row
-          label={t('settings.floorSwitcher')}
-          description={t('settings.floorSwitcherDescription')}
-        >
-          <Switch
-            value={settings.showFloorSwitcher}
-            onValueChange={(v) => updateSetting('showFloorSwitcher', v)}
-            accessibilityLabel={t('settings.floorSwitcher')}
-          />
-        </Row>
-      </Section>
-
-      <Section title={t('settings.wifi')}>
-        <Row
-          label={t('settings.wifiNotifications')}
-          description={t('settings.wifiDescription')}
-        >
-          <Switch
-            value={settings.wifiProximityEnabled}
-            onValueChange={(v) => updateSetting('wifiProximityEnabled', v)}
-            accessibilityLabel={t('settings.wifiNotifications')}
-          />
-        </Row>
-      </Section>
-
-      <Section title={t('settings.units')}>
-        <View style={styles.segmented}>
-          <SegmentButton
-            label={t('settings.unitsMetric')}
-            active={settings.units === 'metric'}
-            onPress={() => updateSetting('units', 'metric')}
-          />
-          <SegmentButton
-            label={t('settings.unitsImperial')}
-            active={settings.units === 'imperial'}
-            onPress={() => updateSetting('units', 'imperial')}
-          />
-        </View>
-      </Section>
-
-      <View style={styles.footer}>
-        <Text style={styles.footerText}>
-          {t('settings.version', { version: '0.20.0' })}
-        </Text>
-      </View>
-    </ScrollView>
-  );
-}
-
-function Section({ title, children }) {
-  return (
-    <View style={styles.section}>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      {children}
-    </View>
-  );
-}
-
-function Row({ label, description, children }) {
-  return (
-    <View style={styles.row}>
-      <View style={styles.rowText}>
-        <Text style={styles.rowLabel}>{label}</Text>
-        {description ? (
-          <Text style={styles.rowDescription}>{description}</Text>
-        ) : null}
-      </View>
-      {children}
-    </View>
-  );
-}
-
-function SegmentButton({ label, active, onPress }) {
-  return (
-    <TouchableOpacity
-      style={[styles.segment, active && styles.segmentActive]}
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      accessibilityLabel={label}
-    >
-      <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
-        {label}
-      </Text>
-    </TouchableOpacity>
-  );
-}
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
-  contentContainer: { paddingBottom: SPACING.xl },
-  section: {
-    backgroundColor: COLORS.background,
-    marginTop: SPACING.md,
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
-  },
-  sectionTitle: {
-    fontSize: FONT_SIZE.small,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: SPACING.md,
-  },
-  hint: {
-    fontSize: FONT_SIZE.small,
-    color: COLORS.textFaint,
-    marginTop: SPACING.sm,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: SPACING.sm,
-  },
-  rowText: { flex: 1, paddingRight: SPACING.md },
-  rowLabel: { fontSize: FONT_SIZE.body, color: COLORS.text },
-  rowDescription: {
-    fontSize: FONT_SIZE.small,
-    color: COLORS.textMuted,
-    marginTop: 2,
-  },
-  segmented: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.borderSubtle,
-    borderRadius: 10,
-    padding: 3,
-  },
-  segment: {
-    flex: 1,
-    paddingVertical: 12,
-    minHeight: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: RADIUS.sm,
-  },
-  segmentActive: { backgroundColor: COLORS.background },
-  segmentText: { fontSize: FONT_SIZE.body, color: COLORS.textMuted },
-  segmentTextActive: { color: COLORS.text, fontWeight: '600' },
-  footer: { alignItems: 'center', padding: SPACING.xl },
-  footerText: { color: COLORS.textFaint, fontSize: FONT_SIZE.small },
-});
-
---- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\timetable.jsx ---
-
-// The timetable screen. Shows one day at a time, with day tabs
-// across the top. If no program/year is stored, shows the picker
-// inline.
-
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { router, Stack } from 'expo-router';
-
-import { ProgramYearPicker } from '@/components/ProgramYearPicker';
-import { TimetableRow } from '@/components/TimetableRow';
-import { useTimetableSelection } from '@/hooks/useTimetableSelection';
-import { getWeek } from '@/services/timetable';
-import { setRouteRequest } from '@/services/routeRequest';
-import { t } from '@/i18n';
-import {
-  DAY_LABEL_KEYS,
-  DAY_NAMES,
-  DAY_SHORT_LABEL_KEYS,
-  WEEKDAYS,
-} from '@/constants/timetable';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
-
-export default function TimetableScreen() {
-  const { programYearId, setSelection } = useTimetableSelection();
-
-  const [entries, setEntries] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [selectedDay, setSelectedDay] = useState(() => {
-    const today = new Date().getDay(); // 0 = Sunday in JS
-    // Convert JS day (0=Sun) to our day (0=Mon). Sat/Sun → Monday.
-    const mondayBased = (today + 6) % 7;
-    return mondayBased <= 4 ? mondayBased : 0;
-  });
-
-  const loadWeek = useCallback(async () => {
-    if (!programYearId) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await getWeek(programYearId);
-      setEntries(data.entries || []);
-    } catch (err) {
-      setError(err.message || t('common.error'));
-    } finally {
-      setLoading(false);
-    }
-  }, [programYearId]);
-
-  useEffect(() => {
-    loadWeek();
-  }, [loadWeek]);
-
-  // Filter entries for the selected day.
-  const dayEntries = useMemo(
-    () => entries.filter((e) => e.day_of_week === selectedDay),
-    [entries, selectedDay]
-  );
-
-  // Open the venue's place detail, or route directly to it.
-  const openVenue = useCallback((entry) => {
-    if (entry.venue_place_id == null) return;
-    router.push(`/place/${entry.venue_place_id}`);
-  }, []);
-
-  // If no selection yet, show the picker first.
-  if (!programYearId) {
-    return (
-      <>
-        <Stack.Screen options={{ title: t('timetable.title') }} />
-        <View style={styles.pickerWrapper}>
-          <Text style={styles.pickerIntro}>
-            {t('timetable.picker.intro')}
-          </Text>
-          <ProgramYearPicker onSelect={setSelection} />
-        </View>
-      </>
-    );
-  }
-
-  return (
-    <>
-      <Stack.Screen options={{ title: t('timetable.title') }} />
-      <View style={styles.container}>
-        {/* Day tabs */}
-        <View style={styles.tabsWrapper}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabsRow}
-          >
-            {WEEKDAYS.map((d) => {
-              const active = selectedDay === d;
-              return (
-                <TouchableOpacity
-                  key={d}
-                  style={[styles.tab, active && styles.tabActive]}
-                  onPress={() => setSelectedDay(d)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                >
-                  <Text
-                    style={[styles.tabText, active && styles.tabTextActive]}
-                  >
-                    {t(DAY_SHORT_LABEL_KEYS[d])}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-
-        {/* Day header */}
-        <View style={styles.dayHeader}>
-          <Text style={styles.dayHeaderText}>
-            {t(DAY_LABEL_KEYS[selectedDay])}
-          </Text>
-          {dayEntries.length > 0 ? (
-            <Text style={styles.dayHeaderCount}>
-              {t('timetable.periodsCount', { count: dayEntries.length })}
-            </Text>
-          ) : null}
-        </View>
-
-        {/* Content */}
-        {loading ? (
-          <View style={styles.state}>
-            <ActivityIndicator color={COLORS.textMuted} />
-          </View>
-        ) : error ? (
-          <View style={styles.state}>
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        ) : dayEntries.length === 0 ? (
-          <View style={styles.state}>
-            <Text style={styles.emptyText}>
-              {t('timetable.noClasses')}
-            </Text>
-          </View>
-        ) : (
-          <ScrollView style={styles.list}>
-            {dayEntries.map((entry) => (
-              <TimetableRow
-                key={entry.id}
-                entry={entry}
-                onPress={openVenue}
-              />
-            ))}
-          </ScrollView>
-        )}
-      </View>
-    </>
-  );
-}
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  pickerWrapper: {
-    flex: 1,
-    padding: SPACING.md,
-    backgroundColor: COLORS.background,
-  },
-  pickerIntro: {
-    fontSize: FONT_SIZE.body,
-    color: COLORS.textMuted,
-    marginBottom: SPACING.md,
-  },
-  tabsWrapper: {
-    backgroundColor: COLORS.backgroundSubtle,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    flexGrow: 0,
-  },
-  tabsRow: {
-    paddingHorizontal: SPACING.sm,
-    paddingVertical: SPACING.sm,
-    gap: SPACING.sm,
-  },
-  tab: {
-    paddingHorizontal: 16,
-    height: 36,
-    borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minWidth: 54,
-  },
-  tabActive: {
-    backgroundColor: COLORS.primaryDark,
-    borderColor: COLORS.primaryDark,
-  },
-  tabText: {
-    fontSize: FONT_SIZE.small + 1,
-    color: COLORS.text,
-    fontWeight: '600',
-  },
-  tabTextActive: { color: '#ffffff' },
-  dayHeader: {
-    paddingHorizontal: SPACING.md,
-    paddingTop: SPACING.md,
-    paddingBottom: SPACING.sm,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-  },
-  dayHeaderText: {
-    fontSize: FONT_SIZE.large,
-    fontWeight: '700',
-    color: COLORS.text,
-  },
-  dayHeaderCount: {
-    fontSize: FONT_SIZE.small,
-    color: COLORS.textMuted,
-  },
-  list: { flex: 1 },
-  state: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: SPACING.lg,
-  },
-  emptyText: {
-    fontSize: FONT_SIZE.body,
-    color: COLORS.textMuted,
-    textAlign: 'center',
-  },
-  errorText: {
-    fontSize: FONT_SIZE.body,
-    color: COLORS.danger,
-    textAlign: 'center',
-  },
-});
-
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\walking.jsx ---
+
 
 // Walking Mode screen.
 
@@ -37761,7 +38261,7 @@ export default function WalkingScreen() {
                 <MaterialIcons
                   name="my-location"
                   size={22}
-                  color={mode === 'indoor' ? COLORS.headerTextFaint : COLORS.headerText}
+                  color={mode === 'indoor' ? COLORS.barTextFaint : COLORS.barText}
                 />
               </TouchableOpacity>
               <TouchableOpacity
@@ -37770,7 +38270,7 @@ export default function WalkingScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={t('chat.titleWalk')}
               >
-                <MaterialIcons name={ICONS.chat} size={22} color={COLORS.headerText} />
+                <MaterialIcons name={ICONS.chat} size={22} color={COLORS.barText} />
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setReportOpen(true)}
@@ -37781,7 +38281,7 @@ export default function WalkingScreen() {
                 <MaterialIcons
                   name={ICONS.report}
                   size={22}
-                  color={COLORS.headerText}
+                  color={COLORS.barText}
                 />
               </TouchableOpacity>
             </View>
@@ -37896,6 +38396,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 });
+
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\[code].jsx ---
 
@@ -38021,38 +38522,22 @@ const styles = StyleSheet.create({
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app\_layout.jsx ---
 
+
 // Root layout for Expo Router.
 
 import { useEffect } from 'react';
-import { Link, Stack } from 'expo-router';
+import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { TouchableOpacity } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
 
 import { SettingsProvider, useSettings } from '@/context/SettingsContext';
-import { COLORS, TOUCH } from '@/constants/theme';
-import { ICONS } from '@/constants/icons';
+import { COLORS } from '@/constants/theme';
+import { headerOptions } from '@/constants/headerOptions';
 import * as haptics from '@/services/haptics';
+import { setupWebHead } from '@/utils/webHead';
 
-function SettingsButton() {
-  return (
-    <Link href="/settings" asChild>
-      <TouchableOpacity
-        style={{
-          paddingHorizontal: 12,
-          paddingVertical: 4,
-          minHeight: TOUCH.minHeight,
-          justifyContent: 'center',
-        }}
-        accessibilityRole="button"
-        accessibilityLabel="Settings"
-      >
-        <MaterialIcons name={ICONS.settings} size={22} color={COLORS.headerText} />
-      </TouchableOpacity>
-    </Link>
-  );
-}
+// Web only: Roboto font + green status bar. No effect on the phone app.
+setupWebHead();
 
 function AppStack() {
   const { settings } = useSettings();
@@ -38065,27 +38550,19 @@ function AppStack() {
     <Stack
       key={settings.language}
       screenOptions={{
-        headerStyle: { backgroundColor: COLORS.headerBackground },
-        headerTintColor: COLORS.headerText,
-        headerTitleStyle: { fontWeight: '600', color: COLORS.headerText },
+        ...headerOptions,
         contentStyle: { backgroundColor: COLORS.backgroundSubtle },
       }}
     >
-      <Stack.Screen
-        name="index"
-        options={{
-          title: 'Campus Navigation',
-          headerRight: () => <SettingsButton />,
-        }}
-      />
+      {/* The tab bar: Home, Timetable, Explore, Settings. It draws its own
+          headers, so the stack's header is off for it. */}
+      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="place/[id]" options={{ title: 'Place' }} />
       <Stack.Screen name="building-rooms" options={{ title: 'Rooms' }} />
       <Stack.Screen name="route-preview" options={{ title: 'Route' }} />
       <Stack.Screen name="walking" options={{ title: 'Walking' }} />
       <Stack.Screen name="arrival" options={{ title: 'Arrival' }} />
       <Stack.Screen name="chat" options={{ title: 'Chat' }} />
-      <Stack.Screen name="explore" options={{ title: 'Explore' }} />
-      <Stack.Screen name="timetable" options={{ title: 'Timetable' }} />
       <Stack.Screen
         name="onboarding"
         options={{
@@ -38093,7 +38570,6 @@ function AppStack() {
           animation: 'fade',
         }}
       />
-      <Stack.Screen name="settings" options={{ title: 'Settings' }} />
     </Stack>
   );
 }
@@ -38111,11 +38587,12 @@ export default function RootLayout() {
 
 
 
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\app.json ---
 
 {
   "expo": {
-    "name": "Campus Navigation",
+    "name": "Campus Nav",
     "slug": "campus-nav",
     "version": "0.5.0",
     "orientation": "portrait",
@@ -38132,7 +38609,7 @@ export default function RootLayout() {
     "android": {
       "package": "tz.campusnav.app",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#046c2f",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -45865,6 +46342,227 @@ const styles = StyleSheet.create({
 
 
 
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\components\PlacesGrid.jsx ---
+
+
+// The "Places" section on the Home screen: a small two-column grid like
+// the one on Explore, followed by a green "Explore all places" button.
+//
+// Each card shows the photo (or a coloured tile with the category icon),
+// the name, and below it the public description cut to two lines. When a
+// place has no description yet, its category is shown instead.
+//
+// The button is always shown, so the student can reach Explore from here
+// even when no places could be loaded.
+
+import {
+  Image,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
+
+import { ICONS } from '@/constants/icons';
+import { t } from '@/i18n';
+import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
+
+// Same palette as the Explore cards, so a place keeps its colour.
+const PLACEHOLDER_COLORS = [
+  '#dbeafe',
+  '#e0f2fe',
+  '#dcfce7',
+  '#fef9c3',
+  '#fee2e2',
+  '#fae8ff',
+  '#fce7f3',
+  '#e0e7ff',
+];
+
+function colorForName(name) {
+  let hash = 0;
+  for (let i = 0; i < (name || '').length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return PLACEHOLDER_COLORS[Math.abs(hash) % PLACEHOLDER_COLORS.length];
+}
+
+function prettifyCategory(category) {
+  if (!category) return '';
+  const value = category.includes('=') ? category.split('=')[1] : category;
+  return value.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function PlacesGrid({ places, onPressPlace, onExploreAll }) {
+  const list = places || [];
+
+  // Rows of two, like the Explore grid.
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) {
+    rows.push(list.slice(i, i + 2));
+  }
+
+  return (
+    <View style={styles.container}>
+      {list.length > 0 ? (
+        <>
+          <Text style={styles.sectionTitle}>{t('home.placesTitle')}</Text>
+          {rows.map((row, i) => (
+            <View key={`row-${i}`} style={styles.row}>
+              {row.map((place) => (
+                <PlaceTile
+                  key={place.id}
+                  place={place}
+                  onPress={() => onPressPlace(place)}
+                />
+              ))}
+              {row.length === 1 ? <View style={styles.filler} /> : null}
+            </View>
+          ))}
+        </>
+      ) : null}
+
+      <TouchableOpacity
+        style={styles.exploreAll}
+        onPress={onExploreAll}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel={t('home.exploreAllPlaces')}
+      >
+        <Text style={styles.exploreAllText}>{t('home.exploreAllPlaces')}</Text>
+        <MaterialIcons name="arrow-forward" size={18} color="#ffffff" />
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+function PlaceTile({ place, onPress }) {
+  const photo = place.primary_photo_url;
+  const description = place.description_preview;
+  const category = prettifyCategory(place.category);
+
+  return (
+    <TouchableOpacity
+      style={styles.card}
+      onPress={onPress}
+      activeOpacity={0.85}
+      accessibilityRole="button"
+      accessibilityLabel={place.name}
+    >
+      {photo ? (
+        <Image source={{ uri: photo }} style={styles.photo} resizeMode="cover" />
+      ) : (
+        <View
+          style={[
+            styles.photo,
+            styles.placeholder,
+            { backgroundColor: colorForName(place.name) },
+          ]}
+        >
+          <MaterialIcons
+            name={ICONS[place.category_icon_key] || ICONS.place}
+            size={32}
+            color={COLORS.textMuted}
+          />
+        </View>
+      )}
+      <View style={styles.caption}>
+        <Text style={styles.name} numberOfLines={2}>
+          {place.name}
+        </Text>
+        {description ? (
+          <Text style={styles.description} numberOfLines={2}>
+            {description}
+          </Text>
+        ) : category ? (
+          <Text style={styles.category} numberOfLines={1}>
+            {category}
+          </Text>
+        ) : null}
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    marginTop: SPACING.md,
+    paddingBottom: SPACING.lg,
+  },
+  sectionTitle: {
+    fontSize: FONT_SIZE.small,
+    color: COLORS.textMuted,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+  },
+  row: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+  },
+  filler: { flex: 1 },
+  card: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.md,
+    overflow: 'hidden',
+  },
+  photo: {
+    width: '100%',
+    height: 110,
+    backgroundColor: COLORS.borderSubtle,
+  },
+  placeholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  caption: {
+    padding: SPACING.sm + 2,
+    // Same height for every card in the grid, with or without a description.
+    minHeight: 76,
+  },
+  name: {
+    fontSize: FONT_SIZE.body,
+    fontWeight: '600',
+    color: COLORS.text,
+  },
+  description: {
+    fontSize: FONT_SIZE.small - 1,
+    color: COLORS.textMuted,
+    marginTop: 3,
+    lineHeight: 17,
+  },
+  category: {
+    fontSize: FONT_SIZE.small - 1,
+    color: COLORS.textMuted,
+    marginTop: 3,
+  },
+  exploreAll: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    marginTop: SPACING.sm,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm + 4,
+    borderRadius: RADIUS.pill,
+  },
+  exploreAllText: {
+    color: '#ffffff',
+    fontSize: FONT_SIZE.body,
+    fontWeight: '600',
+  },
+});
+
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\components\ProgramYearPicker.jsx ---
 
 // A two-step picker: choose a program, then choose a year.
@@ -47467,6 +48165,32 @@ export const INDOOR_PREVIEW_MIN_ZOOM = 19; // preview: never opens further out t
 
 
 
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\constants\headerOptions.js ---
+
+
+// Header options shared by the root layout and the tab layout, so the
+// bar at the top of every screen looks the same.
+//
+// Phone app: solid green with white text (unchanged).
+// Web: white with dark text and a thin line underneath. The browser's own
+// top bar is already green there, so the page does not repeat it.
+
+import { Platform } from 'react-native';
+
+import { COLORS } from './theme';
+
+export const headerOptions = {
+  headerStyle: {
+    backgroundColor: COLORS.barBackground,
+    ...(Platform.OS === 'web'
+      ? { borderBottomWidth: 1, borderBottomColor: COLORS.border }
+      : null),
+  },
+  headerTintColor: COLORS.barText,
+  headerTitleStyle: { fontWeight: '600', color: COLORS.barText },
+};
+
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\constants\icons.js ---
 
 // Icon names, mapped to @expo/vector-icons.
@@ -47741,6 +48465,7 @@ export const POI_IMAGES = {
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\constants\theme.js ---
 
+
 // Shared colours, spacing, and typography.
 //
 // Every colour in the app pulls from here. The contrast ratio between
@@ -47751,16 +48476,19 @@ export const POI_IMAGES = {
 
 // ---------------------------------------------------------------------------
 // THE PALETTE — change the look of the whole app from these few lines.
-// Deep green + light grey-blue screen background.
+// Deep green + a very light, slightly warm white screen background.
 // ---------------------------------------------------------------------------
+import { Platform } from 'react-native';
+
+const IS_WEB = Platform.OS === 'web';
+
 const BRAND = {
   // Buttons, links, selected chips, the route line, the header title.
   primary: '#046c2f',
   primaryDark: '#03501f',
 
   // The screen background behind the cards (home, Explore, Settings...).
-  // This is the same colour the indoor map uses.
-  canvas: '#f1f5f9',
+  canvas: '#fafbf6',
 
   // Cards, sheets, the search bar, input fields. A very slightly warm white.
   card: '#fffefb',
@@ -47789,6 +48517,15 @@ export const COLORS = {
   headerText: '#ffffff', // 6.6:1 on the green
   headerTextFaint: '#a9d3b6', // disabled header icons (4.0:1 on the green)
   headerAccent: '#fcd34d', // the filled favourite heart on the green (4.6:1)
+
+  // The bar at the top of each SCREEN (title, back arrow, buttons).
+  // Phone app: the green bar above. Web: the browser's own top bar is
+  // already green (see utils/webHead.js), so the bar inside the page is
+  // white with dark text and the green is not doubled up.
+  barBackground: IS_WEB ? BRAND.card : BRAND.primary,
+  barText: IS_WEB ? BRAND.text : '#ffffff',
+  barTextFaint: IS_WEB ? '#8a948d' : '#a9d3b6',
+  barAccent: IS_WEB ? '#b91c1c' : '#fcd34d', // the filled favourite heart
 
   // Body text. 16.8:1 on white — well above AA.
   text: BRAND.text,
@@ -47849,6 +48586,7 @@ export const FONT_SIZE = {
 
 // Multiplier applied when the user has enabled large text.
 export const LARGE_TEXT_MULTIPLIER = 1.3;
+
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\constants\theme_dark.js ---
 
@@ -50552,6 +51290,7 @@ export function useWalkingProgress(route) {
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\i18n\en.json ---
 
+
 {
   "common": {
     "loading": "Loading…",
@@ -50578,7 +51317,9 @@ export function useWalkingProgress(route) {
     "nearbyTitle": "Near me",
     "emptyHint": "Search for a place or browse categories below.",
     "exploreTitle": "Explore",
-    "exploreDescription": "Browse buildings, food, and services"
+    "exploreDescription": "Browse buildings, food, and services",
+    "placesTitle": "Places",
+    "exploreAllPlaces": "Explore all places"
   },
   "start": {
     "title": "Where are you starting from?",
@@ -50697,6 +51438,9 @@ export function useWalkingProgress(route) {
     "next": "Next",
     "timetableTitle": "Your timetable",
     "timetableBody": "Pick your program and year to see your classes and get directions to each venue."
+  },
+  "tabs": {
+    "home": "Home"
   },
   "report": {
     "title": "Report a problem",
@@ -50841,6 +51585,7 @@ export function useWalkingProgress(route) {
 
 
 
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\i18n\index.js ---
 
 // i18n helper. No library, just lookups.
@@ -50925,6 +51670,7 @@ export function ttsLanguageForCurrentLang() {
 
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\i18n\sw.json ---
 
+
 {
   "common": {
     "loading": "Inapakia…",
@@ -50951,7 +51697,9 @@ export function ttsLanguageForCurrentLang() {
     "nearbyTitle": "Karibu nami",
     "emptyHint": "Tafuta mahali au vinjari kwa aina hapa chini.",
     "exploreTitle": "Vinjari",
-    "exploreDescription": "Angalia majengo, chakula, na huduma"
+    "exploreDescription": "Angalia majengo, chakula, na huduma",
+    "placesTitle": "Maeneo",
+    "exploreAllPlaces": "Vinjari maeneo yote"
   },
   "start": {
     "title": "Unaanza kutoka wapi?",
@@ -51070,6 +51818,9 @@ export function ttsLanguageForCurrentLang() {
     "next": "Endelea",
     "timetableTitle": "Ratiba yako",
     "timetableBody": "Chagua programu na mwaka wako ili kuona vipindi vyako na kupata maelekezo kwa kila ukumbi."
+  },
+  "tabs": {
+    "home": "Nyumbani"
   },
   "report": {
     "title": "Ripoti tatizo",
@@ -51211,6 +51962,7 @@ export function ttsLanguageForCurrentLang() {
     "number": "Ghorofa ya {n}"
   }
 }
+
 
 
 
@@ -68547,6 +69299,40 @@ global.fetch = jest.fn(() =>
 }
 
 
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\public\manifest.json ---
+
+{
+  "name": "Campus Navigation",
+  "short_name": "Campus Nav",
+  "description": "Find your way around campus, indoors and out.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fafbf6",
+  "theme_color": "#046c2f",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\services\api.js ---
 
 // The API client. Every network call goes through here.
@@ -70367,6 +71153,40 @@ export function headingLabel(heading, snapDeg) {
   return `${Math.round(h) % 360}°`;
 }
 
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\utils\homePlaces.js ---
+
+
+// Which places the Home screen shows in its "Places" grid.
+//
+// Up to `count` places (6 = 3 rows of 2):
+//   1. The landmarks first, in the same order the Explore page shows them.
+//   2. If there are fewer landmarks than `count`, fill the rest with other
+//      places: the ones that have a photo first, then alphabetically.
+//   3. If there are more landmarks than `count`, only the first `count`.
+
+export const HOME_PLACES_COUNT = 6;
+
+function byName(a, b) {
+  return (a.name || '').localeCompare(b.name || '', undefined, {
+    sensitivity: 'base',
+  });
+}
+
+export function pickHomePlaces(places, count = HOME_PLACES_COUNT) {
+  if (!Array.isArray(places) || places.length === 0) return [];
+
+  const landmarks = places.filter((p) => p.is_landmark);
+  if (landmarks.length >= count) return landmarks.slice(0, count);
+
+  const hasPhoto = (p) => (p.primary_photo_url ? 1 : 0);
+  const others = places
+    .filter((p) => !p.is_landmark)
+    .sort((a, b) => hasPhoto(b) - hasPhoto(a) || byName(a, b));
+
+  return landmarks.concat(others).slice(0, count);
+}
+
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\utils\indoorCameraStart.js ---
 
 // Where the indoor map's camera starts, and how close.
@@ -71303,6 +72123,102 @@ export function forgetPreviewHeading() {
 }
 
 
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\utils\webHead.js ---
+
+// Web-only page setup. Does nothing on Android / iOS.
+//
+// What it fixes on the web version:
+//
+// 1. FONT. react-native-web draws every <Text> in the "System" font, which
+//    means Segoe UI on Windows, San Francisco on Mac and Roboto on Android.
+//    On the phone app you always see Roboto, so the web looked bigger and
+//    different. We load Roboto and use it everywhere on the web so both
+//    look the same. Icon fonts are left alone.
+//
+// 2. STATUS BAR. The green header can reach up into the phone's status bar
+//    (the strip with the clock and battery):
+//      - Android Chrome: the theme-color tag paints the browser's top bar
+//        green. When the site is installed ("Add to Home screen") the
+//        manifest's theme_color does the same to the status bar.
+//      - iPhone: viewport-fit=cover + a translucent status bar let the
+//        page draw under it. The header pads itself below the clock with
+//        the safe-area inset (react-native-safe-area-context reads it).
+//
+// It works by editing <head> when the app starts, so it also works with
+// output "single" where there is no custom HTML file.
+
+import { Platform } from 'react-native';
+
+import { COLORS } from '@/constants/theme';
+
+const FONT_STACK = "Roboto, 'Helvetica Neue', Arial, sans-serif";
+const ROBOTO_CSS =
+  'https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap';
+
+function setMeta(name, content) {
+  let el = document.head.querySelector(`meta[name="${name}"]`);
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute('name', name);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
+function setLink(rel, href, extra = {}) {
+  const selector = `link[rel="${rel}"][href="${href}"]`;
+  if (document.head.querySelector(selector)) return;
+  const el = document.createElement('link');
+  el.setAttribute('rel', rel);
+  el.setAttribute('href', href);
+  Object.entries(extra).forEach(([k, v]) => el.setAttribute(k, v));
+  document.head.appendChild(el);
+}
+
+export function setupWebHead() {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+  if (document.documentElement.getAttribute('data-campus-head')) return;
+  document.documentElement.setAttribute('data-campus-head', '1');
+
+  // ---- status bar colour + full-screen drawing -------------------------
+  setMeta(
+    'viewport',
+    'width=device-width, initial-scale=1, viewport-fit=cover'
+  );
+  setMeta('theme-color', COLORS.headerBackground);
+  setMeta('mobile-web-app-capable', 'yes');
+  setMeta('apple-mobile-web-app-capable', 'yes');
+  setMeta('apple-mobile-web-app-status-bar-style', 'black-translucent');
+  setMeta('apple-mobile-web-app-title', 'Campus Nav');
+  setLink('manifest', '/manifest.json');
+  setLink('apple-touch-icon', '/icon-192.png');
+
+  // ---- font ------------------------------------------------------------
+  setLink('preconnect', 'https://fonts.googleapis.com');
+  setLink('preconnect', 'https://fonts.gstatic.com', { crossorigin: '' });
+  setLink('stylesheet', ROBOTO_CSS);
+
+  const style = document.createElement('style');
+  style.setAttribute('data-campus-style', '1');
+  // `*:not([style*="font-family"])` skips the icon glyphs, which set their
+  // own font inline. The selector is more specific than react-native-web's
+  // single-class rules, so no !important is needed.
+  style.textContent = `
+    html, body {
+      font-family: ${FONT_STACK};
+      background-color: ${COLORS.backgroundSubtle};
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    body *:not([style*="font-family"]) {
+      font-family: ${FONT_STACK};
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 --- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\__tests__\api.test.js ---
 
 // Tests for services/api.js.
@@ -71884,6 +72800,78 @@ describe('smoothHeading', () => {
   });
   test('takes the short way round 359 -> 1', () => {
     expect(smoothHeading(350, 10, 0.5)).toBeCloseTo(0, 6);
+  });
+});
+
+
+--- FILE: C:\Users\Prince\Desktop\CAMPUS NAVIGATION\campus-nav\mobile\__tests__\homePlaces.test.js ---
+
+import { pickHomePlaces } from '@/utils/homePlaces';
+
+const place = (id, name, extra = {}) => ({ id, name, ...extra });
+
+describe('pickHomePlaces', () => {
+  it('returns nothing for no places', () => {
+    expect(pickHomePlaces([])).toEqual([]);
+    expect(pickHomePlaces(null)).toEqual([]);
+  });
+
+  it('shows only the first 6 landmarks, in the given order', () => {
+    const places = Array.from({ length: 8 }, (_, i) =>
+      place(i + 1, `L${i + 1}`, { is_landmark: true })
+    );
+    expect(pickHomePlaces(places).map((p) => p.id)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('shows exactly 6 landmarks when there are 6', () => {
+    const places = Array.from({ length: 6 }, (_, i) =>
+      place(i + 1, `L${i + 1}`, { is_landmark: true })
+    );
+    expect(pickHomePlaces(places)).toHaveLength(6);
+  });
+
+  it('fills up to 6 with other places when there are fewer landmarks', () => {
+    const places = [
+      place(1, 'Library', { is_landmark: true }),
+      place(2, 'Gate', { is_landmark: true }),
+      place(3, 'Zebra Hall'),
+      place(4, 'Annex'),
+      place(5, 'Cafe'),
+      place(6, 'Bank'),
+      place(7, 'Dorm'),
+    ];
+    const picked = pickHomePlaces(places);
+    expect(picked).toHaveLength(6);
+    // Landmarks first, then the others alphabetically.
+    expect(picked.map((p) => p.name)).toEqual([
+      'Library', 'Gate', 'Annex', 'Bank', 'Cafe', 'Dorm',
+    ]);
+  });
+
+  it('prefers fillers that have a photo', () => {
+    const places = [
+      place(1, 'Library', { is_landmark: true }),
+      place(2, 'Annex'),
+      place(3, 'Zebra Hall', { primary_photo_url: '/m/z.jpg' }),
+    ];
+    expect(pickHomePlaces(places, 2).map((p) => p.name)).toEqual([
+      'Library', 'Zebra Hall',
+    ]);
+  });
+
+  it('works when no place is a landmark', () => {
+    const places = [place(1, 'B'), place(2, 'A')];
+    expect(pickHomePlaces(places).map((p) => p.name)).toEqual(['A', 'B']);
+  });
+
+  it('returns fewer than 6 when there are fewer places', () => {
+    expect(pickHomePlaces([place(1, 'A', { is_landmark: true })])).toHaveLength(1);
+  });
+
+  it('does not change the list it was given', () => {
+    const places = [place(2, 'B'), place(1, 'A')];
+    pickHomePlaces(places);
+    expect(places.map((p) => p.name)).toEqual(['B', 'A']);
   });
 });
 

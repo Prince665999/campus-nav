@@ -28,6 +28,13 @@ def get_engine():
             DATABASE_URL,
             echo=False,
             future=True,
+            # A hosted database (Neon) goes to sleep when idle and drops its
+            # connections. pool_pre_ping checks a connection before using it
+            # and quietly opens a new one if it was dropped, so the first
+            # request after a sleep does not fail. pool_recycle retires
+            # connections after 5 minutes for the same reason.
+            pool_pre_ping=True,
+            pool_recycle=300,
             # SQLite-specific: allow use from multiple threads (the API
             # serves requests on a threadpool). No effect on Postgres.
             connect_args={"check_same_thread": False}

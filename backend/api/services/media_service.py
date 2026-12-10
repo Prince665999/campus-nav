@@ -18,6 +18,10 @@ Files are stored under MEDIA_DIR as:
     <place_id>/<hash>_card.webp
     <place_id>/<hash>_full.webp
 
+With MEDIA_STORAGE=db the same three files are kept as rows of the
+media_files table instead (same names), so they survive a host that wipes
+its disk on every restart.
+
 The <hash> is a short SHA-256 of the file contents, so re-uploading
 the same photo doesn't create duplicates.
 """
@@ -30,11 +34,13 @@ from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
 from backend.api.models.media import Media
+from backend.api.models.media_file import MediaFile
 from backend.api.models.place import Place
 from backend.api.settings import (
     MEDIA_BASE_URL,
     MEDIA_DIR,
     MEDIA_MAX_UPLOAD_BYTES,
+    MEDIA_STORAGE,
     MEDIA_VARIANTS,
 )
 
@@ -57,11 +63,47 @@ def _variant_path(prefix: str, variant_name: str) -> "os.PathLike":
     return MEDIA_DIR / f"{prefix}_{variant_name}.webp"
 
 
+def _file_name(prefix: str, variant_name: str) -> str:
+    """Name of one variant, the same in the URL, on disk and in the database."""
+    return f"{prefix}_{variant_name}.webp"
+
+
+def _save_variant(session: Session, prefix: str, variant_name: str, data: bytes) -> None:
+    """Store one variant: in the database or on disk, per MEDIA_STORAGE."""
+    if MEDIA_STORAGE == "db":
+        # merge = insert, or replace if this exact photo was uploaded before.
+        session.merge(
+            MediaFile(
+                name=_file_name(prefix, variant_name),
+                content_type="image/webp",
+                data=data,
+            )
+        )
+        return
+    path = _variant_path(prefix, variant_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _remove_variant(session: Session, prefix: str, variant_name: str) -> None:
+    """Remove one stored variant. Missing files are not an error."""
+    if MEDIA_STORAGE == "db":
+        session.query(MediaFile).filter(
+            MediaFile.name == _file_name(prefix, variant_name)
+        ).delete(synchronize_session=False)
+        return
+    try:
+        _variant_path(prefix, variant_name).unlink()
+    except OSError:
+        # Keep going: the row delete matters more than the file.
+        pass
+
+
 def _stored_url(prefix: str, variant_name: str) -> str:
     """Public URL for one variant of one photo."""
     # The prefix is like "3/abc123def". The route that serves these
     # files is mounted at /media.
-    return f"{MEDIA_BASE_URL}/media/{prefix}_{variant_name}.webp"
+    return f"{MEDIA_BASE_URL}/media/{_file_name(prefix, variant_name)}"
 
 
 def url_for(media: Media, variant: str = "card") -> str:
@@ -151,12 +193,10 @@ def upload(
     content_hash = _hash_bytes(file_bytes)
     prefix = f"{place_id}/{content_hash}"
 
-    # Write each variant to disk. If any write fails, the exception
-    # propagates and the transaction rolls back — no partial rows.
+    # Store each variant (database or disk). If any write fails, the
+    # exception propagates and the transaction rolls back — no partial rows.
     for name, buf in variants.items():
-        path = _variant_path(prefix, name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(buf)
+        _save_variant(session, prefix, name, buf)
 
     media = Media(
         place_id=place_id,
@@ -192,14 +232,7 @@ def delete(session: Session, media_id: int) -> bool:
         return False
 
     for name, _dim in MEDIA_VARIANTS:
-        path = _variant_path(media.stored_path_prefix, name)
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            # Keep going — the row delete matters more than the file.
-            pass
+        _remove_variant(session, media.stored_path_prefix, name)
 
     session.delete(media)
     return True

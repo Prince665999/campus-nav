@@ -1,0 +1,12 @@
+{
+  // Cloudflare settings for the student web app.
+  // "single-page-application" makes addresses such as /explore or /timetable
+  // open the app instead of showing "page not found" when someone refreshes
+  // the page or opens a shared link.
+  "name": "campus-nav-web",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}

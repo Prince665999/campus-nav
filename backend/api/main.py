@@ -25,6 +25,7 @@ from .routers import (
     health,
     indoor,
     media,
+    media_files,
     narrate,
     places,
     basemap,
@@ -45,7 +46,7 @@ from .routers.admin import (
     timetable as admin_timetable,
     users as admin_users,
 )
-from .settings import IS_DEV, MEDIA_DIR, SENTRY_DSN
+from .settings import IS_DEV, MEDIA_DIR, MEDIA_STORAGE, SENTRY_DSN
 
 logger = logging.getLogger(__name__)
 request_logger = get_request_logger()
@@ -170,11 +171,16 @@ def create_app() -> FastAPI:
         admin_timetable.router, prefix=admin_prefix, dependencies=admin_deps
     )
 
-    app.mount(
-        "/media",
-        StaticFiles(directory=str(MEDIA_DIR)),
-        name="media",
-    )
+    if MEDIA_STORAGE == "db":
+        # Photos live in the database: serve them from there.
+        app.include_router(media_files.router)
+    else:
+        # Photos live in the media folder on disk.
+        app.mount(
+            "/media",
+            StaticFiles(directory=str(MEDIA_DIR)),
+            name="media",
+        )
 
     @app.get("/", tags=["core"])
     def root():
@@ -189,5 +195,3 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
-
-

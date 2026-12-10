@@ -58,6 +58,14 @@ INGEST_REPLACE = os.environ.get("INGEST_REPLACE", "false").lower() == "true"
 MEDIA_BASE_URL = os.environ.get("MEDIA_BASE_URL", "http://localhost:8000")
 MEDIA_MAX_UPLOAD_BYTES = int(os.environ.get("MEDIA_MAX_UPLOAD_BYTES", 10 * 1024 * 1024))
 
+# Where uploaded photos are kept:
+#   "disk"  the MEDIA_DIR folder (the default; fine on your own computer or a
+#           server with a permanent disk)
+#   "db"    inside the database. Use this on a host whose disk is wiped on
+#           every restart (Render free plan). Photos then survive restarts
+#           and redeploys, and are served by the API at /media/...
+MEDIA_STORAGE = os.environ.get("MEDIA_STORAGE", "disk").strip().lower()
+
 MEDIA_VARIANTS = [
     ("thumb", 200),
     ("card", 800),
