@@ -13,7 +13,7 @@ Used by:
 
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
@@ -67,7 +67,10 @@ def _check_graph() -> DependencyStatus:
     except Exception as e:
         return DependencyStatus(name="graph", ok=False, detail=str(e))
 
-
+@router.head("", include_in_schema=False)
+def health_head():
+    """Lightweight health check for monitoring services using HEAD."""
+    return Response(status_code=200)
 @router.get("", response_model=HealthResponse)
 def health(
     session: Session = Depends(db_session),
