@@ -1,12 +1,23 @@
 {
-  // Cloudflare settings for the student web app.
-  // "single-page-application" makes addresses such as /explore or /timetable
-  // open the app instead of showing "page not found" when someone refreshes
-  // the page or opens a shared link.
-  "name": "campus-nav-web",
+  // Cloudflare settings for the Campus Nav student web app.
+  //
+  // "name" must be exactly the name of your Worker in Cloudflare (it is the
+  // first part of your address: campus-navigation.<account>.workers.dev).
+  "name": "campus-navigation",
+  "main": "./worker/index.js",
   "compatibility_date": "2026-11-01",
+
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    // Refreshing /explore or opening a shared link opens the app.
+    "not_found_handling": "single-page-application",
+    // Requests for the backend go to worker/index.js first.
+    "run_worker_first": ["/api/*", "/media/*"]
+  },
+
+  "vars": {
+    // Where the backend lives. Change this if the Render address changes.
+    "BACKEND_URL": "https://campus-nav-api-pka4.onrender.com"
   }
 }
