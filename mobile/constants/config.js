@@ -1,10 +1,38 @@
 // App-wide configuration read from environment variables and shared
 // constants.
 
-const DEFAULT_API_BASE_URL = 'http://192.168.100.148:8000';
+import { Platform } from 'react-native';
 
-export const API_BASE_URL =
-  process.env.EXPO_PUBLIC_API_BASE_URL || DEFAULT_API_BASE_URL;
+const DEFAULT_API_BASE_URL = 'https://campus-nav-api-pka4.onrender.com';
+
+// Which backend the app talks to.
+//
+// WEB, opened from its real address (the Cloudflare site): use that SAME
+// address. The Cloudflare Worker (mobile/worker/index.js) forwards /api and
+// /media from there to the backend. The browser then only ever connects to
+// Cloudflare, which works on every network, and no setting has to be
+// right for this to work.
+//
+// WEB, opened on your own computer or home network (npx expo start --web),
+// and the phone app: use EXPO_PUBLIC_API_BASE_URL, or the default above.
+function resolveApiBaseUrl() {
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    window.location &&
+    window.location.hostname
+  ) {
+    const { hostname, origin } = window.location;
+    const isLocal =
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hostname);
+    if (!isLocal) return origin;
+  }
+  return process.env.EXPO_PUBLIC_API_BASE_URL || DEFAULT_API_BASE_URL;
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 
 export const API_TIMEOUT_MS = 15000;
 
@@ -187,5 +215,3 @@ export const OUTDOOR_MAP_ATTRIBUTION = "© Prince Co.LMT";
 
 export const INDOOR_FOCUS_ZOOM = 20; // walking: zoom on the blue dot
 export const INDOOR_PREVIEW_MIN_ZOOM = 19; // preview: never opens further out than this
-
-
