@@ -249,7 +249,7 @@ export function ProgramYearPicker({ onSelect, selectedProgramYearId = null }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, minHeight: 0 },
   content: { paddingBottom: SPACING.lg },
   stepLabel: {
     fontSize: FONT_SIZE.small,

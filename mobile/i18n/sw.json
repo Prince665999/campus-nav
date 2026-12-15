@@ -210,6 +210,7 @@
   },
   "timetable": {
     "title": "Ratiba",
+    "changeProgram": "Badilisha kozi au mwaka",
     "noClasses": "Hakuna vipindi siku hii.",
     "periodsCount": "Vipindi {count}",
     "days": {

@@ -7,11 +7,12 @@
 
 import { useRef, useState } from 'react';
 import {
-  Dimensions,
   FlatList,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -24,8 +25,6 @@ import { useSettings } from '@/context/SettingsContext';
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
 import { ICONS } from '@/constants/icons';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const SLIDES = [
   {
@@ -58,6 +57,13 @@ const SLIDES = [
 export default function OnboardingScreen() {
   const { updateSetting } = useSettings();
   const insets = useSafeAreaInsets();
+  // Live width (the old module-level value was wrong after a web resize).
+  const { width: SCREEN_WIDTH } = useWindowDimensions();
+  // Web only: the slide list needs a real pixel height, otherwise slides
+  // collapse to their content (squeezed to the top, nothing can scroll).
+  const [listHeight, setListHeight] = useState(0);
+  const webHeight =
+    Platform.OS === 'web' && listHeight > 0 ? { height: listHeight } : null;
   const listRef = useRef(null);
   const [index, setIndex] = useState(0);
   // Set when the student picks a program/year on the last slide.
@@ -114,6 +120,13 @@ export default function OnboardingScreen() {
         ref={listRef}
         data={SLIDES}
         keyExtractor={(item) => item.key}
+        style={styles.list}
+        onLayout={
+          Platform.OS === 'web'
+            ? (e) => setListHeight(e.nativeEvent.layout.height)
+            : undefined
+        }
+        extraData={`${SCREEN_WIDTH}-${listHeight}`}
         horizontal
         pagingEnabled
         showsHorizontalScrollIndicator={false}
@@ -124,7 +137,7 @@ export default function OnboardingScreen() {
           index: i,
         })}
         renderItem={({ item }) => (
-          <View style={[styles.slide, { width: SCREEN_WIDTH }]}>
+          <View style={[styles.slide, { width: SCREEN_WIDTH }, webHeight]}>
             {item.isPicker ? (
               <>
                 <View style={styles.pickerHeader}>
@@ -190,6 +203,7 @@ export default function OnboardingScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
+  list: { flex: 1 },
   skipRow: {
     position: 'absolute',
     right: SPACING.md,
@@ -252,6 +266,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignSelf: 'stretch',
     paddingTop: SPACING.sm,
+    minHeight: 0,
   },
   dots: {
     flexDirection: 'row',

@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { router, Stack } from 'expo-router';
 
 import { ProgramYearPicker } from '@/components/ProgramYearPicker';
@@ -30,6 +31,8 @@ import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
 export default function TimetableScreen() {
   const { programYearId, setSelection } = useTimetableSelection();
 
+  // True while the student is re-picking their program/year.
+  const [changing, setChanging] = useState(false);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -73,8 +76,8 @@ export default function TimetableScreen() {
     router.push(`/place/${entry.venue_place_id}`);
   }, []);
 
-  // If no selection yet, show the picker first.
-  if (!programYearId) {
+  // If no selection yet (or the student chose to change it), show the picker.
+  if (!programYearId || changing) {
     return (
       <>
         <Stack.Screen options={{ title: t('timetable.title') }} />
@@ -82,7 +85,22 @@ export default function TimetableScreen() {
           <Text style={styles.pickerIntro}>
             {t('timetable.picker.intro')}
           </Text>
-          <ProgramYearPicker onSelect={setSelection} />
+          <ProgramYearPicker
+            selectedProgramYearId={programYearId}
+            onSelect={(id) => {
+              setSelection(id);
+              setChanging(false);
+            }}
+          />
+          {changing ? (
+            <TouchableOpacity
+              style={styles.cancelButton}
+              onPress={() => setChanging(false)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.cancelText}>{t('common.cancel')}</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </>
     );
@@ -119,6 +137,17 @@ export default function TimetableScreen() {
             })}
           </ScrollView>
         </View>
+
+        {/* Change program / year */}
+        <TouchableOpacity
+          style={styles.changeRow}
+          onPress={() => setChanging(true)}
+          accessibilityRole="button"
+          accessibilityLabel={t('timetable.changeProgram')}
+        >
+          <MaterialIcons name="swap-horiz" size={20} color={COLORS.primaryDark} />
+          <Text style={styles.changeText}>{t('timetable.changeProgram')}</Text>
+        </TouchableOpacity>
 
         {/* Day header */}
         <View style={styles.dayHeader}>
@@ -175,6 +204,25 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginBottom: SPACING.md,
   },
+  changeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.sm,
+    minHeight: TOUCH.minHeight,
+  },
+  changeText: {
+    fontSize: FONT_SIZE.body,
+    color: COLORS.primaryDark,
+    fontWeight: '600',
+  },
+  cancelButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: TOUCH.minHeight,
+  },
+  cancelText: { fontSize: FONT_SIZE.body, color: COLORS.textMuted },
   tabsWrapper: {
     backgroundColor: COLORS.backgroundSubtle,
     borderBottomWidth: 1,
