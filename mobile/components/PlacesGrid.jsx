@@ -18,29 +18,10 @@ import {
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 
-import { ICONS } from '@/constants/icons';
+import { PlaceholderTile } from '@/components/PlaceholderTile';
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
-
-// Same palette as the Explore cards, so a place keeps its colour.
-const PLACEHOLDER_COLORS = [
-  '#dbeafe',
-  '#e0f2fe',
-  '#dcfce7',
-  '#fef9c3',
-  '#fee2e2',
-  '#fae8ff',
-  '#fce7f3',
-  '#e0e7ff',
-];
-
-function colorForName(name) {
-  let hash = 0;
-  for (let i = 0; i < (name || '').length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) | 0;
-  }
-  return PLACEHOLDER_COLORS[Math.abs(hash) % PLACEHOLDER_COLORS.length];
-}
+import { CARD_RADIUS, GRADIENTS, SHADOWS } from '@/constants/surfaces';
 
 function prettifyCategory(category) {
   if (!category) return '';
@@ -107,19 +88,11 @@ function PlaceTile({ place, onPress }) {
       {photo ? (
         <Image source={{ uri: photo }} style={styles.photo} resizeMode="cover" />
       ) : (
-        <View
-          style={[
-            styles.photo,
-            styles.placeholder,
-            { backgroundColor: colorForName(place.name) },
-          ]}
-        >
-          <MaterialIcons
-            name={ICONS[place.category_icon_key] || ICONS.place}
-            size={32}
-            color={COLORS.textMuted}
-          />
-        </View>
+        <PlaceholderTile
+          name={place.name}
+          iconKey={place.category_icon_key}
+          style={styles.photo}
+        />
       )}
       <View style={styles.caption}>
         <Text style={styles.name} numberOfLines={2}>
@@ -164,18 +137,15 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
+    borderColor: 'transparent',
+    borderRadius: CARD_RADIUS,
     overflow: 'hidden',
+    boxShadow: SHADOWS.card,
   },
   photo: {
     width: '100%',
     height: 110,
     backgroundColor: COLORS.borderSubtle,
-  },
-  placeholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   caption: {
     padding: SPACING.sm + 2,
@@ -205,6 +175,8 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     marginTop: SPACING.sm,
     backgroundColor: COLORS.primary,
+    ...GRADIENTS.button,
+    boxShadow: SHADOWS.button,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.sm + 4,
     borderRadius: RADIUS.pill,

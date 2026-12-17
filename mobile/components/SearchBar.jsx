@@ -9,7 +9,8 @@ import {
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { SHADOWS } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 export function SearchBar({
@@ -70,15 +71,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
+    borderColor: 'transparent',
+    borderRadius: 16,
     paddingHorizontal: SPACING.md,
     minHeight: TOUCH.minHeight,
-    shadowColor: '#000',
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 1,
+    boxShadow: SHADOWS.search,
   },
   searchIcon: { marginRight: SPACING.sm },
   input: {

@@ -13,11 +13,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { router, Stack } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 
 import { IntentChips } from '@/components/IntentChips';
 import { FeaturedStrip } from '@/components/FeaturedStrip';
@@ -25,10 +27,21 @@ import { ExploreGridCard } from '@/components/ExploreGridCard';
 import { listBuildings, listPlaces, getPlaceTags } from '@/services/api';
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { GRADIENTS, HERO_RADIUS, SHADOWS } from '@/constants/surfaces';
 
 const FEATURED_LIMIT = 5;
 
+// How far the green area reaches below the top bar: behind the top half of
+// the featured cards, or just past the bar when they are not shown.
+const HERO_WITH_FEATURED = 156;
+const HERO_WITHOUT_FEATURED = 12;
+
 export default function ExploreScreen() {
+  // On the phone the top bar is see-through and the green area runs behind
+  // it, so the content starts below the bar. On the web the bar is solid.
+  const headerHeight = useHeaderHeight();
+  const topInset = Platform.OS === 'web' ? 0 : headerHeight;
+
   const [intent, setIntent] = useState(null);
   const [intentCounts, setIntentCounts] = useState(null);
 
@@ -123,12 +136,19 @@ export default function ExploreScreen() {
   }, [places]);
 
   const hasActiveFilter = intent !== null;
+  const showFeatured = !hasActiveFilter && featured.length > 0;
+  const heroHeight =
+    topInset + (showFeatured ? HERO_WITH_FEATURED : HERO_WITHOUT_FEATURED);
 
   return (
     <>
       <Stack.Screen options={{ title: t('explore.title') }} />
-      <View style={styles.container}>
-        {!hasActiveFilter ? (
+      <View style={[styles.container, { paddingTop: topInset }]}>
+        {showFeatured || topInset > 0 ? (
+          <View style={[styles.hero, { height: heroHeight }]} />
+        ) : null}
+
+        {showFeatured ? (
           <FeaturedStrip
             places={featured}
             onPress={openPlace}
@@ -136,7 +156,12 @@ export default function ExploreScreen() {
           />
         ) : null}
 
-        <View style={styles.chipsWrapper}>
+        <View
+          style={[
+            styles.chipsWrapper,
+            !showFeatured && styles.chipsWrapperBelowHero,
+          ]}
+        >
           <IntentChips
             selected={intent}
             onSelect={chooseIntent}
@@ -182,13 +207,24 @@ export default function ExploreScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
-  chipsWrapper: {
-    backgroundColor: COLORS.background,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
-    paddingBottom: SPACING.sm,
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.backgroundSubtle,
+    ...GRADIENTS.page,
   },
+  hero: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    borderBottomLeftRadius: HERO_RADIUS,
+    borderBottomRightRadius: HERO_RADIUS,
+    backgroundColor: COLORS.primaryDark,
+    ...GRADIENTS.hero,
+    boxShadow: SHADOWS.hero,
+  },
+  chipsWrapper: { marginTop: SPACING.sm, paddingBottom: SPACING.sm },
+  chipsWrapperBelowHero: { marginTop: HERO_WITHOUT_FEATURED + SPACING.md },
   gridRow: {
     flexDirection: 'row',
     gap: SPACING.sm,

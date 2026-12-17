@@ -8,7 +8,8 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 import { MaterialIcons } from '@expo/vector-icons';
 
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { CARD_RADIUS, SHADOWS, SHADOW_ROOM } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 const MAX_ITEMS = 3;
@@ -101,6 +102,10 @@ const styles = StyleSheet.create({
   },
   scroll: {
     flexGrow: 0,
+    paddingTop: SHADOW_ROOM.top,
+    marginTop: -SHADOW_ROOM.top,
+    paddingBottom: SHADOW_ROOM.bottom,
+    marginBottom: -SHADOW_ROOM.bottom,
   },
   scrollContent: {
     paddingHorizontal: SPACING.md,
@@ -111,8 +116,9 @@ const styles = StyleSheet.create({
     minHeight: TOUCH.minHeight + 30,
     backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
+    borderColor: 'transparent',
+    borderRadius: CARD_RADIUS,
+    boxShadow: SHADOWS.card,
     padding: SPACING.sm + 2,
     justifyContent: 'space-between',
   },

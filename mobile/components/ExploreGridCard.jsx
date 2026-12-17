@@ -11,33 +11,13 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
 
-import { ICONS } from '@/constants/icons';
-import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
-
-const PLACEHOLDER_COLORS = [
-  '#dbeafe',
-  '#e0f2fe',
-  '#dcfce7',
-  '#fef9c3',
-  '#fee2e2',
-  '#fae8ff',
-  '#fce7f3',
-  '#e0e7ff',
-];
-
-function colorForName(name) {
-  let hash = 0;
-  for (let i = 0; i < (name || '').length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) | 0;
-  }
-  return PLACEHOLDER_COLORS[Math.abs(hash) % PLACEHOLDER_COLORS.length];
-}
+import { PlaceholderTile } from '@/components/PlaceholderTile';
+import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { CARD_RADIUS, SHADOWS } from '@/constants/surfaces';
 
 export function ExploreGridCard({ place, onPress, roomCount }) {
   const photo = place.primary_photo_url;
-  const placeholderColor = colorForName(place.name);
   const showRoomCount =
     typeof roomCount === 'number' && roomCount > 0;
 
@@ -60,19 +40,11 @@ export function ExploreGridCard({ place, onPress, roomCount }) {
           resizeMode="cover"
         />
       ) : (
-        <View
-          style={[
-            styles.photo,
-            styles.placeholder,
-            { backgroundColor: placeholderColor },
-          ]}
-        >
-          <MaterialIcons
-            name={ICONS[place.categoryIconKey] || ICONS.place}
-            size={32}
-            color={COLORS.textMuted}
-          />
-        </View>
+        <PlaceholderTile
+          name={place.name}
+          iconKey={place.category_icon_key}
+          style={styles.photo}
+        />
       )}
       <View style={styles.caption}>
         <Text style={styles.name} numberOfLines={2}>
@@ -98,18 +70,15 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
+    borderColor: 'transparent',
+    borderRadius: CARD_RADIUS,
     overflow: 'hidden',
+    boxShadow: SHADOWS.card,
   },
   photo: {
     width: '100%',
     height: 110,
     backgroundColor: COLORS.borderSubtle,
-  },
-  placeholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   caption: {
     padding: SPACING.sm + 2,

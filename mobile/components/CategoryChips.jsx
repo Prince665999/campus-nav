@@ -15,6 +15,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { CATEGORIES } from '@/constants/categories';
 import { t } from '@/i18n';
 import { COLORS, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { GRADIENTS, SHADOWS, SHADOW_ROOM } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 export function CategoryChips({ selected, onSelect, counts = null }) {
@@ -67,10 +68,13 @@ export function CategoryChips({ selected, onSelect, counts = null }) {
 
 const styles = StyleSheet.create({
   scroll: {
-    marginTop: SPACING.xs,
-    marginBottom: SPACING.sm,
-    maxHeight: TOUCH.minHeight + 8,
+    // See SHADOW_ROOM: space for the chips' shadows, taken back by the margins.
+    paddingTop: SHADOW_ROOM.top,
+    marginTop: SPACING.xs - SHADOW_ROOM.top,
+    paddingBottom: SHADOW_ROOM.bottom,
+    marginBottom: SPACING.sm - SHADOW_ROOM.bottom,
     flexGrow: 0,
+    flexShrink: 0,
   },
   scrollContent: {
     paddingHorizontal: SPACING.md,
@@ -82,7 +86,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: 'transparent',
+    ...GRADIENTS.chip,
+    boxShadow: SHADOWS.chip,
     borderRadius: RADIUS.pill,
     paddingHorizontal: 12,
     height: TOUCH.minHeight,
@@ -91,6 +97,8 @@ const styles = StyleSheet.create({
   chipSelected: {
     backgroundColor: COLORS.primaryDark,
     borderColor: COLORS.primaryDark,
+    ...GRADIENTS.button,
+    boxShadow: SHADOWS.button,
   },
   icon: { marginTop: 1 },
   label: {

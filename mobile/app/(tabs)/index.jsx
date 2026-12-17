@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import { SearchBar } from '@/components/SearchBar';
@@ -41,13 +43,17 @@ import { pickHomePlaces } from '@/utils/homePlaces';
 import { t } from '@/i18n';
 import { SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '@/constants/config';
 import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
-import { ICONS } from '@/constants/icons';
+import { GRADIENTS, HERO_RADIUS, SHADOWS } from '@/constants/surfaces';
 
 const BANNER_WINDOW_S = 30 * 60;
 const BANNER_TICK_MS = 60 * 1000;
 
 export default function HomeScreen() {
   const { settings, loaded } = useSettings();
+  // On the phone the top bar is see-through and the green area runs behind
+  // it, so the content starts below the bar. On the web the bar is solid.
+  const headerHeight = useHeaderHeight();
+  const topInset = Platform.OS === 'web' ? 0 : headerHeight;
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState(null);
@@ -427,29 +433,31 @@ export default function HomeScreen() {
   return (
     <>
       <View style={styles.container}>
-        <SearchBar
-          value={query}
-          onChangeText={setQuery}
-          onSubmit={tryResolveSentence}
-          placeholder={t('home.searchPlaceholder')}
-          loading={loading && !error && isSearching}
-        />
-
-        <FromChip start={start} onPress={openStartSheet} />
-
-        <TouchableOpacity
-          style={styles.scanButton}
-          onPress={() => router.push('/scan')}
-          accessibilityRole="button"
-          accessibilityLabel={t('qr.scanButton')}
-        >
-          <MaterialIcons
-            name="qr-code-scanner"
-            size={20}
-            color={COLORS.primary}
+        <View style={[styles.hero, { paddingTop: topInset }]}>
+          <SearchBar
+            value={query}
+            onChangeText={setQuery}
+            onSubmit={tryResolveSentence}
+            placeholder={t('home.searchPlaceholder')}
+            loading={loading && !error && isSearching}
           />
-          <Text style={styles.scanButtonText}>{t('qr.scanButton')}</Text>
-        </TouchableOpacity>
+
+          <FromChip start={start} onPress={openStartSheet} onGreen />
+
+          <TouchableOpacity
+            style={styles.scanButton}
+            onPress={() => router.push('/scan')}
+            accessibilityRole="button"
+            accessibilityLabel={t('qr.scanButton')}
+          >
+            <MaterialIcons
+              name="qr-code-scanner"
+              size={20}
+              color={COLORS.primary}
+            />
+            <Text style={styles.scanButtonText}>{t('qr.scanButton')}</Text>
+          </TouchableOpacity>
+        </View>
 
         {nextClass ? (
           <NextClassBanner
@@ -462,6 +470,7 @@ export default function HomeScreen() {
 
         {showSearchResults ? (
           <>
+            <View style={styles.searchChipsGap} />
             <CategoryChips
               selected={category}
               onSelect={setCategory}
@@ -555,6 +564,16 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  hero: {
+    // Drawn above the list, so its shadow falls on the cards as they scroll.
+    zIndex: 1,
+    paddingBottom: 10,
+    borderBottomLeftRadius: HERO_RADIUS,
+    borderBottomRightRadius: HERO_RADIUS,
+    backgroundColor: COLORS.primaryDark,
+    ...GRADIENTS.hero,
+    boxShadow: SHADOWS.hero,
+  },
   scanButton: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
@@ -565,8 +584,10 @@ const styles = StyleSheet.create({
     minHeight: TOUCH.minHeight - 8,
     borderRadius: 24,
     borderWidth: 1.5,
-    borderColor: COLORS.primary,
+    borderColor: 'transparent',
     backgroundColor: COLORS.background,
+    ...GRADIENTS.scan,
+    boxShadow: SHADOWS.scan,
   },
   scanButtonText: {
     marginLeft: 8,
@@ -574,7 +595,12 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.body,
     fontWeight: '600',
   },
-  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.backgroundSubtle,
+    ...GRADIENTS.page,
+  },
+  searchChipsGap: { height: SPACING.sm },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: SPACING.xl },
   chipsWrapper: { marginTop: SPACING.sm },

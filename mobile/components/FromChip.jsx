@@ -2,6 +2,9 @@
 //
 // Shows the current starting point. Tapping it opens the
 // starting-point sheet, where the student can change it.
+//
+// `onGreen` is for the Home screen, where the chip sits on the green area:
+// see-through with white text. Other screens keep the normal look.
 
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -9,7 +12,8 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
 
-export function FromChip({ start, onPress }) {
+export function FromChip({ start, onPress, onGreen = false }) {
+  const iconColor = onGreen ? '#ffffff' : COLORS.textMuted;
   let label;
   if (start?.placeId != null) {
     label = t('start.chipFromPlace', {
@@ -24,7 +28,7 @@ export function FromChip({ start, onPress }) {
   return (
     <View style={styles.wrapper}>
       <TouchableOpacity
-        style={styles.chip}
+        style={[styles.chip, onGreen && styles.chipOnGreen]}
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -32,16 +36,19 @@ export function FromChip({ start, onPress }) {
         <MaterialIcons
           name="my-location"
           size={14}
-          color={COLORS.textMuted}
+          color={iconColor}
           style={styles.icon}
         />
-        <Text style={styles.label} numberOfLines={1}>
+        <Text
+          style={[styles.label, onGreen && styles.labelOnGreen]}
+          numberOfLines={1}
+        >
           {label}
         </Text>
         <MaterialIcons
           name="expand-more"
           size={16}
-          color={COLORS.textMuted}
+          color={iconColor}
         />
       </TouchableOpacity>
     </View>
@@ -67,6 +74,11 @@ const styles = StyleSheet.create({
     minHeight: 32,
     maxWidth: '100%',
   },
+  chipOnGreen: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.34)',
+  },
+  labelOnGreen: { color: '#ffffff' },
   icon: { marginRight: 6 },
   label: {
     fontSize: FONT_SIZE.small,

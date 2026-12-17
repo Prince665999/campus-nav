@@ -16,9 +16,12 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { COLORS, FONT_SIZE } from '@/constants/theme';
+import { SHADOWS } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 import { headerOptions } from '@/constants/headerOptions';
 import { t } from '@/i18n';
+
+const TAB_BAR_RADIUS = 22;
 
 function tabIcon(name) {
   // eslint-disable-next-line react/display-name
@@ -44,6 +47,27 @@ export default function TabsLayout() {
         }
       : null;
 
+  // Home and Explore: a see-through top bar, so the green area behind it
+  // continues into the page (phone only; the web bar stays solid), and a
+  // tab bar with rounded top corners that floats over the page.
+  const greenScreenOptions = {
+    ...(Platform.OS === 'web'
+      ? null
+      : {
+          headerTransparent: true,
+          headerStyle: { backgroundColor: 'transparent' },
+        }),
+    tabBarStyle: {
+      backgroundColor: COLORS.background,
+      borderTopColor: 'transparent',
+      ...webTabBar,
+      marginTop: -TAB_BAR_RADIUS,
+      borderTopLeftRadius: TAB_BAR_RADIUS,
+      borderTopRightRadius: TAB_BAR_RADIUS,
+      boxShadow: SHADOWS.tabBar,
+    },
+  };
+
   return (
     <Tabs
       screenOptions={{
@@ -64,6 +88,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
+          ...greenScreenOptions,
           title: 'Campus Navigation',
           tabBarLabel: t('tabs.home'),
           tabBarIcon: tabIcon(ICONS.home),
@@ -80,6 +105,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="explore"
         options={{
+          ...greenScreenOptions,
           title: t('explore.title'),
           tabBarLabel: t('explore.title'),
           tabBarIcon: tabIcon(ICONS.compass),
