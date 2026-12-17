@@ -22,7 +22,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { t } from '@/i18n';
 import { formatPlaceName } from '@/utils/placeLabel';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { OPTION, SHEET } from '@/constants/surfaces';
 
 export function StartingPointSheet({
   visible,
@@ -107,6 +108,7 @@ export function StartingPointSheet({
               data={places}
               keyExtractor={(item) => String(item.id)}
               style={styles.list}
+              contentContainerStyle={styles.listContent}
               renderItem={({ item }) => (
                 <TouchableOpacity
                   style={styles.row}
@@ -117,7 +119,7 @@ export function StartingPointSheet({
                   <MaterialIcons
                     name="place"
                     size={20}
-                    color={COLORS.textMuted}
+                    color={COLORS.primary}
                     style={styles.rowIcon}
                   />
                   <View style={styles.rowText}>
@@ -147,7 +149,7 @@ function OptionRow({ icon, label, onPress }) {
       <MaterialIcons
         name={icon}
         size={22}
-        color={COLORS.text}
+        color={COLORS.primary}
         style={styles.optionIcon}
       />
       <Text style={styles.optionLabel}>{label}</Text>
@@ -167,9 +169,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: COLORS.background,
-    borderTopLeftRadius: RADIUS.lg,
-    borderTopRightRadius: RADIUS.lg,
+    ...SHEET,
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.lg,
     maxHeight: '85%',
@@ -195,12 +195,13 @@ const styles = StyleSheet.create({
   },
   options: { marginTop: SPACING.sm },
   optionRow: {
+    ...OPTION,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
     minHeight: TOUCH.minHeight,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm + 2,
   },
   optionIcon: { marginRight: SPACING.md },
   optionLabel: {
@@ -209,14 +210,19 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     fontWeight: '500',
   },
-  list: { flexGrow: 0 },
+  list: {
+    flexGrow: 0,
+    // Wider than the sheet's padding, so the sides do not cut off the shadows.
+    marginHorizontal: -SPACING.lg,
+  },
   row: {
+    ...OPTION,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
     minHeight: TOUCH.minHeight,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm + 2,
   },
   rowIcon: { marginRight: SPACING.md },
   rowText: { flex: 1 },
@@ -231,5 +237,6 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.body,
     textAlign: 'center',
   },
+  listContent: { paddingHorizontal: SPACING.lg, paddingVertical: SPACING.xs },
 });
 

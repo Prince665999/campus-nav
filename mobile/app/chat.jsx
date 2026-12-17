@@ -22,6 +22,7 @@ import {
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GreenScreen, CONTENT_TOP } from '@/components/GreenScreen';
 import { ChatBubble } from '@/components/ChatBubble';
 import {
   sendRouteChatMessage,
@@ -30,6 +31,7 @@ import {
 } from '@/services/api';
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { BOTTOM_PANEL, FIELD, PRIMARY_BUTTON } from '@/constants/surfaces';
 
 export default function ChatScreen() {
   const params = useLocalSearchParams();
@@ -192,61 +194,63 @@ export default function ChatScreen() {
           title: t('chat.titleWalk'),
         }}
       />
-      <KeyboardAvoidingView
-        style={styles.container}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={90}
-      >
-        <ScrollView
-          ref={scrollRef}
-          style={styles.messages}
-          contentContainerStyle={styles.messagesContent}
+      <GreenScreen>
+        <KeyboardAvoidingView
+          style={styles.container}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          keyboardVerticalOffset={90}
         >
-          {messages.map((m, i) => (
-            <ChatBubble key={i} role={m.role} content={m.content} />
-          ))}
-          {sending ? (
-            <View style={styles.thinking}>
-              <ActivityIndicator color={COLORS.textMuted} size="small" />
-            </View>
-          ) : null}
-        </ScrollView>
-
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-
-        <View
-          style={[
-            styles.inputRow,
-            { paddingBottom: insets.bottom + SPACING.sm },
-          ]}
-        >
-          <TextInput
-            style={styles.input}
-            value={input}
-            onChangeText={setInput}
-            placeholder={t('chat.placeholderWalk')}
-            placeholderTextColor={COLORS.textFaint}
-            multiline
-            maxLength={500}
-            editable={!sending}
-            returnKeyType="send"
-            onSubmitEditing={() => send()}
-            blurOnSubmit={false}
-          />
-          <TouchableOpacity
-            style={[
-              styles.sendButton,
-              (!input.trim() || sending) && styles.sendDisabled,
-            ]}
-            onPress={() => send()}
-            disabled={!input.trim() || sending}
-            accessibilityRole="button"
-            accessibilityLabel={t('chat.send')}
+          <ScrollView
+            ref={scrollRef}
+            style={styles.messages}
+            contentContainerStyle={styles.messagesContent}
           >
-            <Text style={styles.sendText}>GO</Text>
-          </TouchableOpacity>
-        </View>
-      </KeyboardAvoidingView>
+            {messages.map((m, i) => (
+              <ChatBubble key={i} role={m.role} content={m.content} />
+            ))}
+            {sending ? (
+              <View style={styles.thinking}>
+                <ActivityIndicator color={COLORS.textMuted} size="small" />
+              </View>
+            ) : null}
+          </ScrollView>
+
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+
+          <View
+            style={[
+              styles.inputRow,
+              { paddingBottom: insets.bottom + SPACING.sm },
+            ]}
+          >
+            <TextInput
+              style={styles.input}
+              value={input}
+              onChangeText={setInput}
+              placeholder={t('chat.placeholderWalk')}
+              placeholderTextColor={COLORS.textFaint}
+              multiline
+              maxLength={500}
+              editable={!sending}
+              returnKeyType="send"
+              onSubmitEditing={() => send()}
+              blurOnSubmit={false}
+            />
+            <TouchableOpacity
+              style={[
+                styles.sendButton,
+                (!input.trim() || sending) && styles.sendDisabled,
+              ]}
+              onPress={() => send()}
+              disabled={!input.trim() || sending}
+              accessibilityRole="button"
+              accessibilityLabel={t('chat.send')}
+            >
+              <Text style={styles.sendText}>GO</Text>
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
+      </GreenScreen>
     </>
   );
 }
@@ -254,12 +258,11 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   messages: { flex: 1 },
   messagesContent: {
-    paddingTop: SPACING.md,
     paddingBottom: SPACING.md,
+    paddingTop: CONTENT_TOP,
   },
   thinking: {
     paddingHorizontal: SPACING.md,
@@ -273,35 +276,31 @@ const styles = StyleSheet.create({
     paddingBottom: SPACING.sm,
   },
   inputRow: {
+    ...BOTTOM_PANEL,
     flexDirection: 'row',
     alignItems: 'flex-end',
     paddingHorizontal: SPACING.md,
-    paddingTop: SPACING.sm,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    backgroundColor: COLORS.background,
     gap: SPACING.sm,
+    paddingTop: SPACING.md,
   },
   input: {
+    ...FIELD,
     flex: 1,
     minHeight: 40,
     maxHeight: 120,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    backgroundColor: COLORS.backgroundSubtle,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: COLORS.border,
     fontSize: FONT_SIZE.body,
     color: COLORS.text,
+    borderRadius: 20,
   },
   sendButton: {
+    ...PRIMARY_BUTTON,
     width: 40,
     height: 40,
-    borderRadius: 20,
-    backgroundColor: COLORS.primaryDark,
     alignItems: 'center',
     justifyContent: 'center',
+    borderRadius: 20,
   },
   sendDisabled: { opacity: 0.4 },
   sendText: {

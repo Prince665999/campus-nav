@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -50,10 +49,9 @@ const BANNER_TICK_MS = 60 * 1000;
 
 export default function HomeScreen() {
   const { settings, loaded } = useSettings();
-  // On the phone the top bar is see-through and the green area runs behind
-  // it, so the content starts below the bar. On the web the bar is solid.
-  const headerHeight = useHeaderHeight();
-  const topInset = Platform.OS === 'web' ? 0 : headerHeight;
+  // The top bar is see-through and the green area runs behind it, so the
+  // content starts below the bar.
+  const topInset = useHeaderHeight();
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState(null);

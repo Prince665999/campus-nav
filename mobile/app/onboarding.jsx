@@ -23,7 +23,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProgramYearPicker } from '@/components/ProgramYearPicker';
 import { useSettings } from '@/context/SettingsContext';
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { GRADIENTS, PRIMARY_BUTTON, SHADOWS } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 const SLIDES = [
@@ -202,7 +203,11 @@ export default function OnboardingScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
+  container: {
+    ...GRADIENTS.page,
+    flex: 1,
+    backgroundColor: COLORS.backgroundSubtle,
+  },
   list: { flex: 1 },
   skipRow: {
     position: 'absolute',
@@ -227,22 +232,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
   },
   iconCircle: {
+    ...GRADIENTS.scan,
     width: 140,
     height: 140,
     borderRadius: 70,
-    backgroundColor: COLORS.backgroundSubtle,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: SPACING.xl,
+    backgroundColor: COLORS.background,
+    boxShadow: SHADOWS.card,
   },
   iconCircleSmall: {
+    ...GRADIENTS.scan,
     width: 80,
     height: 80,
     borderRadius: 40,
-    backgroundColor: COLORS.backgroundSubtle,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: SPACING.md,
+    backgroundColor: COLORS.background,
+    boxShadow: SHADOWS.card,
   },
   slideTitle: {
     fontSize: FONT_SIZE.hero,
@@ -289,8 +298,7 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.md,
   },
   nextButton: {
-    backgroundColor: COLORS.primaryDark,
-    borderRadius: RADIUS.md,
+    ...PRIMARY_BUTTON,
     paddingVertical: 16,
     minHeight: TOUCH.minHeight,
     alignItems: 'center',

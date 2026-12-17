@@ -6,6 +6,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { SHADOWS } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 export function OffRouteBanner({ onRecalculate, onDismiss }) {
@@ -59,12 +60,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.warningBg,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.warningBorder,
     paddingHorizontal: SPACING.md,
     paddingVertical: 12,
     gap: SPACING.sm,
     minHeight: TOUCH.minHeight,
+    margin: SPACING.sm + 4,
+    borderRadius: 16,
+    boxShadow: SHADOWS.chip,
   },
   icon: {
     marginRight: 4,
@@ -86,7 +88,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     minHeight: 36,
     justifyContent: 'center',
-    borderRadius: RADIUS.sm,
+    borderRadius: RADIUS.pill,
   },
   buttonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
   dismissButton: {

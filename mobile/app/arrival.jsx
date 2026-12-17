@@ -21,6 +21,7 @@ import {
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GreenScreen, CONTENT_TOP } from '@/components/GreenScreen';
 import {
   addFavorite,
   createReport,
@@ -30,7 +31,8 @@ import {
 } from '@/services/api';
 import { clearStart } from '@/services/startStore';
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { CARD, OPTION, OPTION_SELECTED, PRIMARY_BUTTON, SECONDARY_BUTTON } from '@/constants/surfaces';
 
 export default function ArrivalScreen() {
   const { toId } = useLocalSearchParams();
@@ -109,9 +111,11 @@ export default function ArrivalScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('arrival.title') }} />
-        <View style={styles.state}>
-          <ActivityIndicator color={COLORS.textMuted} />
-        </View>
+        <GreenScreen>
+          <View style={styles.state}>
+            <ActivityIndicator color={COLORS.textMuted} />
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -124,111 +128,133 @@ export default function ArrivalScreen() {
           headerBackVisible: false,
         }}
       />
-      <ScrollView
-        style={styles.container}
-        contentContainerStyle={{ paddingBottom: insets.bottom + SPACING.lg }}
-      >
-        {photo ? (
-          <Image
-            source={{ uri: photo.url_card }}
-            style={styles.photo}
-            resizeMode="cover"
-          />
-        ) : null}
-
-        <View style={styles.body}>
-          <Text style={styles.arrived}>{t('arrival.arrived')}</Text>
-          {place ? <Text style={styles.name}>{place.name}</Text> : null}
-          {place?.name_sw ? (
-            <Text style={styles.nameSw}>{place.name_sw}</Text>
+      <GreenScreen>
+        <ScrollView
+          contentContainerStyle={{
+            paddingTop: CONTENT_TOP,
+            paddingBottom: insets.bottom + SPACING.lg,
+          }}
+        >
+          {photo ? (
+            <View style={styles.photoCard}>
+              <Image
+                source={{ uri: photo.url_card }}
+                style={styles.photo}
+                resizeMode="cover"
+              />
+            </View>
           ) : null}
-        </View>
 
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>{t('arrival.wasHelpful')}</Text>
-          <View style={styles.thumbs}>
+          <View style={styles.body}>
+            <Text style={styles.arrived}>{t('arrival.arrived')}</Text>
+            {place ? <Text style={styles.name}>{place.name}</Text> : null}
+            {place?.name_sw ? (
+              <Text style={styles.nameSw}>{place.name_sw}</Text>
+            ) : null}
+          </View>
+
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>{t('arrival.wasHelpful')}</Text>
+            <View style={styles.thumbs}>
+              <TouchableOpacity
+                style={[
+                  styles.thumbButton,
+                  feedbackSent === 'helpful' && styles.thumbActive,
+                ]}
+                onPress={() => sendFeedback('helpful')}
+                disabled={feedbackSent != null}
+                accessibilityRole="button"
+                accessibilityLabel={t('arrival.helpful')}
+              >
+                <Text style={styles.thumbIcon}>👍</Text>
+                <Text
+                  style={[
+                    styles.thumbLabel,
+                    feedbackSent === 'helpful' && styles.thumbLabelActive,
+                  ]}
+                >
+                  {t('arrival.helpful')}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.thumbButton,
+                  feedbackSent === 'not_helpful' && styles.thumbActive,
+                ]}
+                onPress={() => sendFeedback('not_helpful')}
+                disabled={feedbackSent != null}
+                accessibilityRole="button"
+                accessibilityLabel={t('arrival.notHelpful')}
+              >
+                <Text style={styles.thumbIcon}>👎</Text>
+                <Text
+                  style={[
+                    styles.thumbLabel,
+                    feedbackSent === 'not_helpful' && styles.thumbLabelActive,
+                  ]}
+                >
+                  {t('arrival.notHelpful')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            {feedbackSent ? (
+              <Text style={styles.thanks}>{t('arrival.thanks')}</Text>
+            ) : null}
+          </View>
+
+          <View style={styles.actions}>
             <TouchableOpacity
               style={[
-                styles.thumbButton,
-                feedbackSent === 'helpful' && styles.thumbActive,
+                styles.secondaryButton,
+                favorited && styles.secondaryButtonDisabled,
               ]}
-              onPress={() => sendFeedback('helpful')}
-              disabled={feedbackSent != null}
+              onPress={saveFavorite}
+              disabled={favorited}
               accessibilityRole="button"
-              accessibilityLabel={t('arrival.helpful')}
             >
-              <Text style={styles.thumbIcon}>👍</Text>
-              <Text style={styles.thumbLabel}>{t('arrival.helpful')}</Text>
+              <Text
+                style={[
+                  styles.secondaryButtonText,
+                  favorited && styles.secondaryButtonTextDisabled,
+                ]}
+              >
+                {favorited ? t('arrival.saved') : t('arrival.savePlace')}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[
-                styles.thumbButton,
-                feedbackSent === 'not_helpful' && styles.thumbActive,
-              ]}
-              onPress={() => sendFeedback('not_helpful')}
-              disabled={feedbackSent != null}
+              style={styles.primaryButton}
+              onPress={goHome}
               accessibilityRole="button"
-              accessibilityLabel={t('arrival.notHelpful')}
             >
-              <Text style={styles.thumbIcon}>👎</Text>
-              <Text style={styles.thumbLabel}>{t('arrival.notHelpful')}</Text>
+              <Text style={styles.primaryButtonText}>{t('arrival.done')}</Text>
             </TouchableOpacity>
           </View>
-          {feedbackSent ? (
-            <Text style={styles.thanks}>{t('arrival.thanks')}</Text>
-          ) : null}
-        </View>
-
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={[
-              styles.secondaryButton,
-              favorited && styles.secondaryButtonDisabled,
-            ]}
-            onPress={saveFavorite}
-            disabled={favorited}
-            accessibilityRole="button"
-          >
-            <Text
-              style={[
-                styles.secondaryButtonText,
-                favorited && styles.secondaryButtonTextDisabled,
-              ]}
-            >
-              {favorited ? t('arrival.saved') : t('arrival.savePlace')}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={goHome}
-            accessibilityRole="button"
-          >
-            <Text style={styles.primaryButtonText}>{t('arrival.done')}</Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
+        </ScrollView>
+      </GreenScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
   state: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.backgroundSubtle,
   },
   photo: {
     width: '100%',
     height: 220,
     backgroundColor: COLORS.borderSubtle,
+    borderRadius: CARD.borderRadius,
   },
   body: {
+    ...CARD,
     padding: SPACING.lg,
     alignItems: 'center',
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   arrived: {
     fontSize: FONT_SIZE.small,
@@ -250,10 +276,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   section: {
+    ...CARD,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.md,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borderSubtle,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   sectionTitle: {
     fontSize: FONT_SIZE.small,
@@ -268,16 +295,13 @@ const styles = StyleSheet.create({
     gap: SPACING.md,
   },
   thumbButton: {
+    ...OPTION,
     flex: 1,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
     paddingVertical: SPACING.md,
     alignItems: 'center',
   },
   thumbActive: {
-    backgroundColor: COLORS.primaryDark,
-    borderColor: COLORS.primaryDark,
+    ...OPTION_SELECTED,
   },
   thumbIcon: { fontSize: 28 },
   thumbLabel: {
@@ -293,32 +317,34 @@ const styles = StyleSheet.create({
     marginTop: SPACING.md,
   },
   actions: {
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.md,
     paddingTop: SPACING.md,
     gap: SPACING.md,
   },
   primaryButton: {
-    backgroundColor: COLORS.primaryDark,
-    borderRadius: RADIUS.md,
+    ...PRIMARY_BUTTON,
     paddingVertical: 16,
     alignItems: 'center',
   },
   primaryButtonText: { color: '#ffffff', fontSize: 16, fontWeight: '600' },
   secondaryButton: {
-    borderRadius: RADIUS.md,
+    ...SECONDARY_BUTTON,
     paddingVertical: 16,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.primaryDark,
   },
   secondaryButtonDisabled: {
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.backgroundSubtle,
+    opacity: 0.7,
   },
   secondaryButtonText: {
-    color: COLORS.primaryDark,
     fontSize: 16,
     fontWeight: '600',
+    color: COLORS.primary,
   },
   secondaryButtonTextDisabled: { color: COLORS.textFaint },
+  thumbLabelActive: { color: '#ffffff' },
+  photoCard: {
+    ...CARD,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
+  },
 });

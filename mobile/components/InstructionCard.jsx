@@ -12,7 +12,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CompassArrow } from '@/components/CompassArrow';
 import { useAccessibility } from '@/hooks/useAccessibility';
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { BOTTOM_PANEL, GRADIENTS, PRIMARY_BUTTON, SECONDARY_BUTTON } from '@/constants/surfaces';
 import { formatDistance } from '@/utils/format';
 
 // The card grows vertically to fit long instructions, up to this
@@ -171,18 +172,17 @@ export function InstructionCard({
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: COLORS.background,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
+    ...BOTTOM_PANEL,
     overflow: 'hidden',
   },
   progressBar: {
-    height: 4,
-    backgroundColor: COLORS.border,
+    height: 6,
+    backgroundColor: COLORS.primaryTint,
   },
   progressFill: {
-    height: 4,
+    ...GRADIENTS.button,
     backgroundColor: COLORS.primary,
+    height: 6,
   },
   gpsStrip: {
     paddingHorizontal: SPACING.lg,
@@ -199,16 +199,14 @@ const styles = StyleSheet.create({
   modeBadge: {
     paddingHorizontal: SPACING.lg,
     paddingVertical: 6,
-    backgroundColor: '#eef2ff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#c7d2fe',
+    backgroundColor: COLORS.primaryTint,
   },
   modeBadgeText: {
     fontSize: 12,
-    color: '#3730a3',
     fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
+    color: COLORS.primaryDark,
   },
   body: {
     paddingHorizontal: SPACING.lg,
@@ -218,12 +216,13 @@ const styles = StyleSheet.create({
     gap: SPACING.md,
   },
   indoorIconBox: {
+    ...GRADIENTS.scan,
     width: 84,
     height: 84,
     borderRadius: 42,
-    backgroundColor: '#eef2ff',
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: COLORS.primaryTint,
   },
   indoorIconText: {
     fontSize: 40,
@@ -249,11 +248,8 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   previousButton: {
+    ...SECONDARY_BUTTON,
     flex: 1,
-    backgroundColor: COLORS.primaryTint,
-    borderWidth: 1.5,
-    borderColor: COLORS.primary,
-    borderRadius: RADIUS.md,
     paddingHorizontal: 4,
     minHeight: TOUCH.minHeight,
     alignItems: 'center',
@@ -268,15 +264,15 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   advanceButton: {
+    ...PRIMARY_BUTTON,
     flex: 3,
-    backgroundColor: COLORS.primaryDark,
-    borderRadius: RADIUS.md,
     paddingVertical: 14,
     minHeight: TOUCH.minHeight,
     alignItems: 'center',
     justifyContent: 'center',
   },
   advanceButtonLast: {
+    ...GRADIENTS.arrived,
     backgroundColor: '#15803d',
   },
   advanceButtonText: {

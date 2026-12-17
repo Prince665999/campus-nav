@@ -14,7 +14,9 @@ import {
 } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 
+import { GreenScreen } from '@/components/GreenScreen';
 import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { PRIMARY_BUTTON } from '@/constants/surfaces';
 import { t } from '@/i18n';
 import { startFromQr } from '@/services/qr';
 
@@ -45,40 +47,41 @@ export default function QrLanding() {
   }, [code]);
 
   return (
-    <View style={styles.container}>
-      <Stack.Screen options={{ title: t('qr.title') }} />
-      {error ? (
-        <>
-          <Text style={styles.error}>{error}</Text>
-          <TouchableOpacity
-            style={styles.primary}
-            onPress={() => router.replace('/scan')}
-            accessibilityRole="button"
-          >
-            <Text style={styles.primaryText}>{t('qr.scanAgain')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.secondary}
-            onPress={() => router.replace('/')}
-            accessibilityRole="button"
-          >
-            <Text style={styles.secondaryText}>{t('qr.goHome')}</Text>
-          </TouchableOpacity>
-        </>
-      ) : (
-        <>
-          <ActivityIndicator size="large" color={COLORS.primary} />
-          <Text style={styles.status}>{t('qr.finding')}</Text>
-        </>
-      )}
-    </View>
+    <GreenScreen>
+      <View style={styles.container}>
+        <Stack.Screen options={{ title: t('qr.title') }} />
+        {error ? (
+          <>
+            <Text style={styles.error}>{error}</Text>
+            <TouchableOpacity
+              style={styles.primary}
+              onPress={() => router.replace('/scan')}
+              accessibilityRole="button"
+            >
+              <Text style={styles.primaryText}>{t('qr.scanAgain')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondary}
+              onPress={() => router.replace('/')}
+              accessibilityRole="button"
+            >
+              <Text style={styles.secondaryText}>{t('qr.goHome')}</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={styles.status}>{t('qr.finding')}</Text>
+          </>
+        )}
+      </View>
+    </GreenScreen>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.backgroundSubtle,
     alignItems: 'center',
     justifyContent: 'center',
     padding: SPACING.lg,
@@ -95,10 +98,9 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.lg,
   },
   primary: {
+    ...PRIMARY_BUTTON,
     minHeight: TOUCH.minHeight,
     minWidth: 200,
-    borderRadius: 24,
-    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING.lg,

@@ -14,6 +14,7 @@ import {
 import { MaterialIcons } from '@expo/vector-icons';
 import { router, Stack } from 'expo-router';
 
+import { GreenScreen, CONTENT_TOP } from '@/components/GreenScreen';
 import { ProgramYearPicker } from '@/components/ProgramYearPicker';
 import { TimetableRow } from '@/components/TimetableRow';
 import { useTimetableSelection } from '@/hooks/useTimetableSelection';
@@ -27,6 +28,7 @@ import {
   WEEKDAYS,
 } from '@/constants/timetable';
 import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { BAR_RADIUS, OPTION, OPTION_SELECTED, SHADOW_ROOM } from '@/constants/surfaces';
 
 export default function TimetableScreen() {
   const { programYearId, setSelection } = useTimetableSelection();
@@ -81,27 +83,29 @@ export default function TimetableScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('timetable.title') }} />
-        <View style={styles.pickerWrapper}>
-          <Text style={styles.pickerIntro}>
-            {t('timetable.picker.intro')}
-          </Text>
-          <ProgramYearPicker
-            selectedProgramYearId={programYearId}
-            onSelect={(id) => {
-              setSelection(id);
-              setChanging(false);
-            }}
-          />
-          {changing ? (
-            <TouchableOpacity
-              style={styles.cancelButton}
-              onPress={() => setChanging(false)}
-              accessibilityRole="button"
-            >
-              <Text style={styles.cancelText}>{t('common.cancel')}</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
+        <GreenScreen>
+          <View style={styles.pickerWrapper}>
+            <Text style={styles.pickerIntro}>
+              {t('timetable.picker.intro')}
+            </Text>
+            <ProgramYearPicker
+              selectedProgramYearId={programYearId}
+              onSelect={(id) => {
+                setSelection(id);
+                setChanging(false);
+              }}
+            />
+            {changing ? (
+              <TouchableOpacity
+                style={styles.cancelButton}
+                onPress={() => setChanging(false)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.cancelText}>{t('common.cancel')}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -109,12 +113,13 @@ export default function TimetableScreen() {
   return (
     <>
       <Stack.Screen options={{ title: t('timetable.title') }} />
-      <View style={styles.container}>
+      <GreenScreen>
         {/* Day tabs */}
         <View style={styles.tabsWrapper}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={styles.tabsScroll}
             contentContainerStyle={styles.tabsRow}
           >
             {WEEKDAYS.map((d) => {
@@ -177,7 +182,10 @@ export default function TimetableScreen() {
             </Text>
           </View>
         ) : (
-          <ScrollView style={styles.list}>
+          <ScrollView
+            style={styles.list}
+            contentContainerStyle={styles.listContent}
+          >
             {dayEntries.map((entry) => (
               <TimetableRow
                 key={entry.id}
@@ -187,17 +195,17 @@ export default function TimetableScreen() {
             ))}
           </ScrollView>
         )}
-      </View>
+      </GreenScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
   pickerWrapper: {
     flex: 1,
     padding: SPACING.md,
-    backgroundColor: COLORS.background,
+    paddingTop: CONTENT_TOP,
+    paddingBottom: BAR_RADIUS,
   },
   pickerIntro: {
     fontSize: FONT_SIZE.body,
@@ -224,30 +232,25 @@ const styles = StyleSheet.create({
   },
   cancelText: { fontSize: FONT_SIZE.body, color: COLORS.textMuted },
   tabsWrapper: {
-    backgroundColor: COLORS.backgroundSubtle,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
     flexGrow: 0,
+    marginTop: CONTENT_TOP - SPACING.sm,
   },
   tabsRow: {
-    paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.sm,
     gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
   },
   tab: {
+    ...OPTION,
     paddingHorizontal: 16,
     height: 36,
-    borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
     minWidth: 54,
+    borderRadius: RADIUS.pill,
   },
   tabActive: {
-    backgroundColor: COLORS.primaryDark,
-    borderColor: COLORS.primaryDark,
+    ...OPTION_SELECTED,
   },
   tabText: {
     fontSize: FONT_SIZE.small + 1,
@@ -288,5 +291,15 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.body,
     color: COLORS.danger,
     textAlign: 'center',
+  },
+  // See SHADOW_ROOM: space for the tabs' shadows, taken back by the margins.
+  tabsScroll: {
+    flexGrow: 0,
+    paddingBottom: SHADOW_ROOM.bottom,
+    marginBottom: -SHADOW_ROOM.bottom,
+  },
+  listContent: {
+    paddingTop: SPACING.xs,
+    paddingBottom: SPACING.xl + BAR_RADIUS,
   },
 });

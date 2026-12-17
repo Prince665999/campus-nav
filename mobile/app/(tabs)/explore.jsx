@@ -13,7 +13,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Platform,
   StyleSheet,
   Text,
   View,
@@ -37,10 +36,9 @@ const HERO_WITH_FEATURED = 156;
 const HERO_WITHOUT_FEATURED = 12;
 
 export default function ExploreScreen() {
-  // On the phone the top bar is see-through and the green area runs behind
-  // it, so the content starts below the bar. On the web the bar is solid.
-  const headerHeight = useHeaderHeight();
-  const topInset = Platform.OS === 'web' ? 0 : headerHeight;
+  // The top bar is see-through and the green area runs behind it, so the
+  // content starts below the bar.
+  const topInset = useHeaderHeight();
 
   const [intent, setIntent] = useState(null);
   const [intentCounts, setIntentCounts] = useState(null);
@@ -144,9 +142,7 @@ export default function ExploreScreen() {
     <>
       <Stack.Screen options={{ title: t('explore.title') }} />
       <View style={[styles.container, { paddingTop: topInset }]}>
-        {showFeatured || topInset > 0 ? (
-          <View style={[styles.hero, { height: heroHeight }]} />
-        ) : null}
+        <View style={[styles.hero, { height: heroHeight }]} />
 
         {showFeatured ? (
           <FeaturedStrip

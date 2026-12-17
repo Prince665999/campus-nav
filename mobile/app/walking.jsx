@@ -12,6 +12,7 @@ import {
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 
+import { GreenScreen } from '@/components/GreenScreen';
 import { RouteMap } from '@/components/MapView';
 import { InstructionCard } from '@/components/InstructionCard';
 import { OffRouteBanner } from '@/components/OffRouteBanner';
@@ -30,6 +31,7 @@ import * as haptics from '@/services/haptics';
 import { bearingDeg, snapToRoute } from '@/utils/geo';
 import { t, ttsLanguageForCurrentLang } from '@/i18n';
 import { COLORS, TOUCH } from '@/constants/theme';
+import { BAR_RADIUS } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 import {
   RECOMPUTE_AFTER_MS,
@@ -375,9 +377,11 @@ export default function WalkingScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('walking.title') }} />
-        <View style={styles.state}>
-          <ActivityIndicator color={COLORS.textMuted} />
-        </View>
+        <GreenScreen>
+          <View style={styles.state}>
+            <ActivityIndicator color={COLORS.textMuted} />
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -386,9 +390,11 @@ export default function WalkingScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('walking.title') }} />
-        <View style={styles.state}>
-          <Text style={styles.errorText}>{error || t('common.error')}</Text>
-        </View>
+        <GreenScreen>
+          <View style={styles.state}>
+            <Text style={styles.errorText}>{error || t('common.error')}</Text>
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -397,9 +403,11 @@ export default function WalkingScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('walking.title') }} />
-        <View style={styles.state}>
-          <Text style={styles.errorText}>{t('walking.permissionNeeded')}</Text>
-        </View>
+        <GreenScreen>
+          <View style={styles.state}>
+            <Text style={styles.errorText}>{t('walking.permissionNeeded')}</Text>
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -464,7 +472,7 @@ export default function WalkingScreen() {
           ),
         }}
       />
-      <View style={styles.container}>
+      <GreenScreen flat>
         {offRoute && !bannerDismissed && mode === 'outdoor' ? (
           <OffRouteBanner
             onRecalculate={handleRecalculate}
@@ -522,7 +530,7 @@ export default function WalkingScreen() {
             isLastStep={isLastStep}
           />
         </View>
-      </View>
+      </GreenScreen>
 
       <ReportSheet
         visible={reportOpen}
@@ -546,12 +554,10 @@ function haversine(lat1, lon1, lat2, lon2) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
   state: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.backgroundSubtle,
   },
   errorText: {
     color: COLORS.danger,
@@ -562,7 +568,10 @@ const styles = StyleSheet.create({
   },
   mapWrapper: { flex: 1 },
   map: { flex: 1 },
-  cardWrapper: { backgroundColor: COLORS.background },
+  cardWrapper: {
+    // The card overlaps the bottom of the map with its rounded corners.
+    marginTop: -BAR_RADIUS,
+  },
   headerButtons: { flexDirection: 'row' },
   headerButton: {
     padding: 8,

@@ -24,7 +24,8 @@ import { listPlaces } from '@/services/api';
 import { t } from '@/i18n';
 import { levelLabel } from '@/utils/levelLabel';
 import { formatPlaceName, searchableText } from '@/utils/placeLabel';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { FIELD, OPTION } from '@/constants/surfaces';
 
 const SEARCH_THRESHOLD = 10;
 
@@ -208,10 +209,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   searchInput: {
-    backgroundColor: COLORS.backgroundSubtle,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.sm,
+    ...FIELD,
     paddingHorizontal: SPACING.md,
     paddingVertical: 10,
     fontSize: FONT_SIZE.body,
@@ -236,12 +234,13 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.sm,
   },
   roomRow: {
+    ...OPTION,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 12,
     minHeight: TOUCH.minHeight,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm + 2,
   },
   roomName: {
     flex: 1,

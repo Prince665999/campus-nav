@@ -13,6 +13,7 @@ import {
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 
+import { GreenScreen, CONTENT_TOP } from '@/components/GreenScreen';
 import {
   addFavorite,
   getPlace,
@@ -31,7 +32,8 @@ import { AreYouInsideSheet } from '@/components/AreYouInsideSheet';
 import { FromChip } from '@/components/FromChip';
 import { useStartingPoint } from '@/hooks/useStartingPoint';
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { CARD, PRIMARY_BUTTON } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 export default function PlaceDetailScreen() {
@@ -293,17 +295,21 @@ export default function PlaceDetailScreen() {
 
   if (loading) {
     return (
-      <View style={styles.state}>
-        <ActivityIndicator color={COLORS.textMuted} />
-      </View>
+      <GreenScreen>
+        <View style={styles.state}>
+          <ActivityIndicator color={COLORS.textMuted} />
+        </View>
+      </GreenScreen>
     );
   }
 
   if (error && !place) {
     return (
-      <View style={styles.state}>
-        <Text style={styles.errorText}>{error || t('common.error')}</Text>
-      </View>
+      <GreenScreen>
+        <View style={styles.state}>
+          <Text style={styles.errorText}>{error || t('common.error')}</Text>
+        </View>
+      </GreenScreen>
     );
   }
 
@@ -332,124 +338,126 @@ export default function PlaceDetailScreen() {
           ),
         }}
       />
-      <ScrollView style={styles.container}>
-        <PhotoCarousel photos={photos} />
+      <GreenScreen>
+        <ScrollView contentContainerStyle={styles.content}>
+          <PhotoCarousel photos={photos} />
 
-        <View style={styles.header}>
-          <Text style={styles.name}>{place.name}</Text>
-          {place.name_sw ? (
-            <Text style={styles.nameSw}>{place.name_sw}</Text>
-          ) : null}
-          {place.category ? (
-            <Text style={styles.category}>
-              {prettifyCategory(place.category)}
-            </Text>
-          ) : null}
-        </View>
-
-        <Section title={t('place.description')}>
-          <Text style={styles.body}>
-            {place.description || t('place.noDescription')}
-          </Text>
-        </Section>
-
-        {place.opening_hours ? (
-          <Section title={t('place.openingHours')}>
-            <Text style={styles.body}>{place.opening_hours}</Text>
-          </Section>
-        ) : null}
-
-        {place.wheelchair ? (
-          <Section title={t('place.accessibility')}>
-            <Text style={styles.body}>
-              {place.wheelchair === 'yes'
-                ? t('place.wheelchairAccessible')
-                : t('place.notAccessible')}
-            </Text>
-          </Section>
-        ) : null}
-
-        {place.has_wifi ? (
-          <Section title="Wi-Fi">
-            <Text style={styles.body}>
-              {t('place.hasWifi')}
-              {place.wifi_ssid ? `: ${place.wifi_ssid}` : ''}
-            </Text>
-          </Section>
-        ) : null}
-
-        {/* Buildings with rooms get a single button. The full list
-            lives on its own screen, so the "Take me there" button
-            stays within reach. */}
-        {isBuilding ? (
-          <TouchableOpacity
-            style={styles.roomsButton}
-            onPress={openRooms}
-            accessibilityRole="button"
-            accessibilityLabel={t('place.seeAllRooms', {
-              count: roomCount,
-            })}
-          >
-            <MaterialIcons
-              name="meeting-room"
-              size={22}
-              color={COLORS.primary}
-            />
-            <Text style={styles.roomsButtonText}>
-              {t('place.seeAllRooms', { count: roomCount })}
-            </Text>
-            <MaterialIcons
-              name="chevron-right"
-              size={22}
-              color={COLORS.textMuted}
-            />
-          </TouchableOpacity>
-        ) : null}
-
-        <FromChip start={start} onPress={openStartSheet} />
-
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={[
-              styles.primaryButton,
-              resolvingStart && styles.primaryButtonDisabled,
-            ]}
-            onPress={takeMeThere}
-            disabled={resolvingStart}
-            accessibilityRole="button"
-            accessibilityLabel={t('place.takeMeThere')}
-          >
-            {resolvingStart ? (
-              <View style={styles.buttonContent}>
-                <ActivityIndicator color="#ffffff" size="small" />
-                <Text
-                  style={[styles.primaryButtonText, styles.buttonTextSpaced]}
-                >
-                  {startState === 'locating'
-                    ? t('start.findingLocation')
-                    : t('common.loading')}
-                </Text>
-              </View>
-            ) : (
-              <Text style={styles.primaryButtonText}>
-                {t('place.takeMeThere')}
+          <View style={styles.header}>
+            <Text style={styles.name}>{place.name}</Text>
+            {place.name_sw ? (
+              <Text style={styles.nameSw}>{place.name_sw}</Text>
+            ) : null}
+            {place.category ? (
+              <Text style={styles.category}>
+                {prettifyCategory(place.category)}
               </Text>
-            )}
-          </TouchableOpacity>
+            ) : null}
+          </View>
 
-          {error ? <Text style={styles.errorBelowButton}>{error}</Text> : null}
-
-          <TouchableOpacity
-            style={styles.reportLink}
-            onPress={() => setReportOpen(true)}
-            accessibilityRole="button"
-          >
-            <Text style={styles.reportLinkText}>
-              {t('report.reportProblem')}
+          <Section title={t('place.description')}>
+            <Text style={styles.body}>
+              {place.description || t('place.noDescription')}
             </Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
+          </Section>
+
+          {place.opening_hours ? (
+            <Section title={t('place.openingHours')}>
+              <Text style={styles.body}>{place.opening_hours}</Text>
+            </Section>
+          ) : null}
+
+          {place.wheelchair ? (
+            <Section title={t('place.accessibility')}>
+              <Text style={styles.body}>
+                {place.wheelchair === 'yes'
+                  ? t('place.wheelchairAccessible')
+                  : t('place.notAccessible')}
+              </Text>
+            </Section>
+          ) : null}
+
+          {place.has_wifi ? (
+            <Section title="Wi-Fi">
+              <Text style={styles.body}>
+                {t('place.hasWifi')}
+                {place.wifi_ssid ? `: ${place.wifi_ssid}` : ''}
+              </Text>
+            </Section>
+          ) : null}
+
+          {/* Buildings with rooms get a single button. The full list
+              lives on its own screen, so the "Take me there" button
+              stays within reach. */}
+          {isBuilding ? (
+            <TouchableOpacity
+              style={styles.roomsButton}
+              onPress={openRooms}
+              accessibilityRole="button"
+              accessibilityLabel={t('place.seeAllRooms', {
+                count: roomCount,
+              })}
+            >
+              <MaterialIcons
+                name="meeting-room"
+                size={22}
+                color={COLORS.primary}
+              />
+              <Text style={styles.roomsButtonText}>
+                {t('place.seeAllRooms', { count: roomCount })}
+              </Text>
+              <MaterialIcons
+                name="chevron-right"
+                size={22}
+                color={COLORS.textMuted}
+              />
+            </TouchableOpacity>
+          ) : null}
+
+          <FromChip start={start} onPress={openStartSheet} />
+
+          <View style={styles.actions}>
+            <TouchableOpacity
+              style={[
+                styles.primaryButton,
+                resolvingStart && styles.primaryButtonDisabled,
+              ]}
+              onPress={takeMeThere}
+              disabled={resolvingStart}
+              accessibilityRole="button"
+              accessibilityLabel={t('place.takeMeThere')}
+            >
+              {resolvingStart ? (
+                <View style={styles.buttonContent}>
+                  <ActivityIndicator color="#ffffff" size="small" />
+                  <Text
+                    style={[styles.primaryButtonText, styles.buttonTextSpaced]}
+                  >
+                    {startState === 'locating'
+                      ? t('start.findingLocation')
+                      : t('common.loading')}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.primaryButtonText}>
+                  {t('place.takeMeThere')}
+                </Text>
+              )}
+            </TouchableOpacity>
+
+            {error ? <Text style={styles.errorBelowButton}>{error}</Text> : null}
+
+            <TouchableOpacity
+              style={styles.reportLink}
+              onPress={() => setReportOpen(true)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.reportLinkText}>
+                {t('report.reportProblem')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </GreenScreen>
 
       <ReportSheet
         visible={reportOpen}
@@ -503,13 +511,12 @@ function prettifyCategory(category) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
+  content: { paddingTop: CONTENT_TOP, paddingBottom: SPACING.lg },
   state: {
     flex: 1,
     paddingVertical: 60,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.backgroundSubtle,
   },
   errorText: {
     color: COLORS.danger,
@@ -525,9 +532,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   header: {
+    ...CARD,
     padding: SPACING.lg,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   name: { fontSize: FONT_SIZE.hero, fontWeight: '700', color: COLORS.text },
   nameSw: { fontSize: 16, color: COLORS.textMuted, marginTop: 4 },
@@ -539,10 +547,11 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   section: {
+    ...CARD,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   sectionTitle: {
     fontSize: FONT_SIZE.small,
@@ -552,16 +561,17 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 8,
   },
-  body: { fontSize: FONT_SIZE.body, color: '#374151', lineHeight: 22 },
+  body: { fontSize: FONT_SIZE.body, color: COLORS.text, lineHeight: 22 },
   roomsButton: {
+    ...CARD,
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.md,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.md,
     minHeight: TOUCH.minHeight,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   roomsButtonText: {
     flex: 1,
@@ -569,10 +579,13 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     fontWeight: '600',
   },
-  actions: { padding: SPACING.lg },
+  actions: {
+    paddingHorizontal: SPACING.md,
+    paddingBottom: SPACING.lg,
+    paddingTop: SPACING.sm,
+  },
   primaryButton: {
-    backgroundColor: COLORS.primaryDark,
-    borderRadius: RADIUS.md,
+    ...PRIMARY_BUTTON,
     paddingVertical: 16,
     minHeight: TOUCH.minHeight,
     alignItems: 'center',

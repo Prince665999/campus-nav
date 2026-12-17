@@ -6,7 +6,8 @@
 
 import { StyleSheet, Text, View } from 'react-native';
 
-import { COLORS, RADIUS, SPACING } from '@/constants/theme';
+import { COLORS, SPACING } from '@/constants/theme';
+import { CARD_RADIUS, GRADIENTS, SHADOWS } from '@/constants/surfaces';
 
 export function ChatBubble({ role, content }) {
   const isUser = role === 'user';
@@ -47,15 +48,17 @@ const styles = StyleSheet.create({
     maxWidth: '80%',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: RADIUS.md,
+    borderRadius: CARD_RADIUS,
+    boxShadow: SHADOWS.chip,
   },
   userBubble: {
+    ...GRADIENTS.button,
     backgroundColor: COLORS.primaryDark,
     borderBottomRightRadius: 4,
   },
   assistantBubble: {
-    backgroundColor: COLORS.borderSubtle,
     borderBottomLeftRadius: 4,
+    backgroundColor: COLORS.background,
   },
   text: {
     fontSize: 15,

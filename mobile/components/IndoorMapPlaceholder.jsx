@@ -11,6 +11,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { GRADIENTS, SHADOWS } from '@/constants/surfaces';
 
 export function IndoorMapPlaceholder({ destinationName, style }) {
   return (
@@ -34,20 +35,22 @@ export function IndoorMapPlaceholder({ destinationName, style }) {
 
 const styles = StyleSheet.create({
   container: {
+    ...GRADIENTS.page,
     flex: 1,
-    backgroundColor: '#eef2ff',
     alignItems: 'center',
     justifyContent: 'center',
     padding: SPACING.xl,
+    backgroundColor: COLORS.backgroundSubtle,
   },
   iconCircle: {
     width: 96,
     height: 96,
     borderRadius: 48,
-    backgroundColor: 'rgba(255, 255, 255, 0.7)',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: SPACING.lg,
+    backgroundColor: COLORS.background,
+    boxShadow: SHADOWS.card,
   },
   title: {
     fontSize: FONT_SIZE.large,

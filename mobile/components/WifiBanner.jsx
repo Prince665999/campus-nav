@@ -21,6 +21,7 @@ import {
 } from '@/services/wifi';
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { SHADOWS } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 
 export function WifiBanner({ spot, onDismiss }) {
@@ -111,12 +112,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#e0f2fe',
-    borderBottomWidth: 1,
-    borderBottomColor: '#7dd3fc',
     paddingHorizontal: SPACING.md,
     paddingVertical: 10,
     gap: 12,
     minHeight: TOUCH.minHeight,
+    margin: SPACING.sm + 4,
+    borderRadius: 16,
+    boxShadow: SHADOWS.chip,
   },
   iconBox: {
     width: 32,
@@ -147,11 +149,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#0369a1',
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: RADIUS.sm,
     minWidth: 90,
     minHeight: 36,
     alignItems: 'center',
     justifyContent: 'center',
+    borderRadius: RADIUS.pill,
   },
   connectText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
   dismissButton: {

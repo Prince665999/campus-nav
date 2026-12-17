@@ -1,22 +1,16 @@
-
 // Header options shared by the root layout and the tab layout, so the
-// bar at the top of every screen looks the same.
+// bar at the top of every screen looks the same on the phone and the web.
 //
-// Phone app: solid green with white text (unchanged).
-// Web: white with dark text and a thin line underneath. The browser's own
-// top bar is already green there, so the page does not repeat it.
-
-import { Platform } from 'react-native';
+// The bar itself is see-through, with white text. The green behind it is
+// drawn by the screen: see components/GreenScreen.jsx. Every screen with a
+// top bar must therefore draw that green area, or the title is invisible.
 
 import { COLORS } from './theme';
 
 export const headerOptions = {
-  headerStyle: {
-    backgroundColor: COLORS.barBackground,
-    ...(Platform.OS === 'web'
-      ? { borderBottomWidth: 1, borderBottomColor: COLORS.border }
-      : null),
-  },
+  headerTransparent: true,
+  headerShadowVisible: false,
+  headerStyle: { backgroundColor: 'transparent' },
   headerTintColor: COLORS.barText,
   headerTitleStyle: { fontWeight: '600', color: COLORS.barText },
 };

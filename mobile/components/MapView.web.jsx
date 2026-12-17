@@ -86,6 +86,7 @@ import {
   OUTDOOR_MAP_ATTRIBUTION,
 } from '@/constants/config';
 import { COLORS } from '@/constants/theme';
+import { SHADOWS } from '@/constants/surfaces';
 import { OUTDOOR_BLANK_STYLE } from '@/constants/outdoorMapStyle';
 import { loadBaseMap } from '@/services/basemap';
 
@@ -665,11 +666,12 @@ const styles = StyleSheet.create({
   attribution: {
     position: 'absolute',
     left: 6,
-    bottom: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
     backgroundColor: 'rgba(255, 255, 255, 0.7)',
+    // Clear of the rounded panel that overlaps the bottom of the map.
+    bottom: 28,
   },
   attributionText: {
     fontSize: 10,
@@ -701,6 +703,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.92)',
     alignItems: 'center',
     justifyContent: 'center',
+    boxShadow: SHADOWS.chip,
   },
   flipButtonText: {
     fontSize: 16,

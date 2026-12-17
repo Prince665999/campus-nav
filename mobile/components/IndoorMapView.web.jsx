@@ -74,6 +74,7 @@ import { useSettings } from '@/context/SettingsContext';
 import { bearingDeg, haversineM } from '@/utils/geo';
 import { t } from '@/i18n';
 import { COLORS, RADIUS, SPACING } from '@/constants/theme';
+import { OPTION_SELECTED, SHADOWS } from '@/constants/surfaces';
 import { polygonLabelInfo } from '@/utils/polygonLabel';
 import { labelMinZoom } from '@/utils/labelFit';
 import { headingAlongRoute } from '@/utils/legBearing';
@@ -1187,6 +1188,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.92)',
     alignItems: 'center',
     justifyContent: 'center',
+    boxShadow: SHADOWS.chip,
   },
   northButtonText: {
     // 16 fits "N" or "NE"; longer labels ("NNE", "137°") shrink to fit.
@@ -1227,6 +1229,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.md,
     paddingVertical: SPACING.xs,
     paddingHorizontal: 4,
+    boxShadow: SHADOWS.chip,
   },
   switcherChip: {
     width: 40,
@@ -1237,7 +1240,7 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   switcherChipActive: {
-    backgroundColor: COLORS.primaryDark,
+    ...OPTION_SELECTED,
   },
   switcherChipText: {
     fontSize: 14,

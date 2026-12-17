@@ -19,7 +19,9 @@ import { Stack, router } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GreenScreen } from '@/components/GreenScreen';
 import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { BAR_RADIUS, BOTTOM_PANEL, FIELD, GRADIENTS, PRIMARY_BUTTON, SECONDARY_BUTTON } from '@/constants/surfaces';
 import { t } from '@/i18n';
 import { startFromQr } from '@/services/qr';
 
@@ -115,73 +117,78 @@ export default function ScanScreen() {
   }, []);
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <Stack.Screen options={{ title: t('qr.title') }} />
-
-      {CameraModule ? (
-        <CameraScanner onCode={handleCode} />
-      ) : (
-        <View style={styles.cameraFallback}>
-          <MaterialIcons
-            name="qr-code-scanner"
-            size={48}
-            color={COLORS.headerText}
-          />
-          <Text style={styles.cameraFallbackText}>{t('qr.notAvailable')}</Text>
-        </View>
-      )}
-
-      <View
-        style={[
-          styles.panel,
-          { paddingBottom: SPACING.md + Math.max(insets.bottom, 0) },
-        ]}
+    <GreenScreen flat>
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {busy ? (
-          <View style={styles.statusRow}>
-            <ActivityIndicator color={COLORS.primary} />
-            <Text style={styles.statusText}>{t('qr.finding')}</Text>
-          </View>
-        ) : error ? (
-          <Text style={styles.errorText} accessibilityLiveRegion="polite">
-            {error}
-          </Text>
-        ) : null}
+        <Stack.Screen options={{ title: t('qr.title') }} />
 
-        <Text style={styles.label}>{t('qr.manualLabel')}</Text>
-        <View style={styles.inputRow}>
-          <TextInput
-            style={styles.input}
-            value={typed}
-            onChangeText={setTyped}
-            placeholder={t('qr.manualPlaceholder')}
-            placeholderTextColor={COLORS.textFaint}
-            autoCapitalize="characters"
-            autoCorrect={false}
-            returnKeyType="go"
-            onSubmitEditing={() => handleCode(typed)}
-          />
-          <TouchableOpacity
-            style={[styles.go, !typed.trim() && styles.goDisabled]}
-            onPress={() => handleCode(typed)}
-            disabled={!typed.trim() || busy}
-            accessibilityRole="button"
-          >
-            <Text style={styles.goText}>{t('qr.manualSubmit')}</Text>
-          </TouchableOpacity>
+        {CameraModule ? (
+          <CameraScanner onCode={handleCode} />
+        ) : (
+          <View style={styles.cameraFallback}>
+            <MaterialIcons
+              name="qr-code-scanner"
+              size={48}
+              color={COLORS.headerText}
+            />
+            <Text style={styles.cameraFallbackText}>{t('qr.notAvailable')}</Text>
+          </View>
+        )}
+
+        <View
+          style={[
+            styles.panel,
+            { paddingBottom: SPACING.md + Math.max(insets.bottom, 0) },
+          ]}
+        >
+          {busy ? (
+            <View style={styles.statusRow}>
+              <ActivityIndicator color={COLORS.primary} />
+              <Text style={styles.statusText}>{t('qr.finding')}</Text>
+            </View>
+          ) : error ? (
+            <Text style={styles.errorText} accessibilityLiveRegion="polite">
+              {error}
+            </Text>
+          ) : null}
+
+          <Text style={styles.label}>{t('qr.manualLabel')}</Text>
+          <View style={styles.inputRow}>
+            <TextInput
+              style={styles.input}
+              value={typed}
+              onChangeText={setTyped}
+              placeholder={t('qr.manualPlaceholder')}
+              placeholderTextColor={COLORS.textFaint}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              returnKeyType="go"
+              onSubmitEditing={() => handleCode(typed)}
+            />
+            <TouchableOpacity
+              style={[styles.go, !typed.trim() && styles.goDisabled]}
+              onPress={() => handleCode(typed)}
+              disabled={!typed.trim() || busy}
+              accessibilityRole="button"
+            >
+              <Text style={styles.goText}>{t('qr.manualSubmit')}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-      </View>
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </GreenScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.backgroundSubtle },
+  container: {
+    flex: 1,
+  },
   camera: { flex: 1, backgroundColor: '#000' },
   cameraFallback: {
+    ...GRADIENTS.hero,
     flex: 1,
     backgroundColor: COLORS.primaryDark,
     alignItems: 'center',
@@ -195,9 +202,8 @@ const styles = StyleSheet.create({
     marginTop: SPACING.md,
   },
   permissionButton: {
+    ...SECONDARY_BUTTON,
     marginTop: SPACING.md,
-    backgroundColor: COLORS.background,
-    borderRadius: 24,
     paddingHorizontal: SPACING.lg,
     minHeight: TOUCH.minHeight,
     alignItems: 'center',
@@ -231,10 +237,9 @@ const styles = StyleSheet.create({
     textShadowRadius: 4,
   },
   panel: {
-    backgroundColor: COLORS.background,
+    ...BOTTOM_PANEL,
     padding: SPACING.md,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
+    marginTop: -BAR_RADIUS,
   },
   statusRow: {
     flexDirection: 'row',
@@ -258,24 +263,20 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', alignItems: 'center' },
   input: {
+    ...FIELD,
     flex: 1,
     minHeight: TOUCH.minHeight,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
     paddingHorizontal: SPACING.md,
     fontSize: FONT_SIZE.body,
     color: COLORS.text,
-    backgroundColor: COLORS.background,
   },
   go: {
+    ...PRIMARY_BUTTON,
     marginLeft: SPACING.sm,
     minHeight: TOUCH.minHeight,
-    paddingHorizontal: SPACING.md,
-    borderRadius: 12,
-    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: SPACING.lg,
   },
   goDisabled: { opacity: 0.45 },
   goText: {

@@ -4,7 +4,8 @@
 import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { CARD } from '@/constants/surfaces';
 
 export function ApproachPhoto({ photo, destinationName, onDismiss }) {
   if (!photo) return null;
@@ -37,18 +38,12 @@ export function ApproachPhoto({ photo, destinationName, onDismiss }) {
 
 const styles = StyleSheet.create({
   wrapper: {
+    ...CARD,
     position: 'absolute',
     left: SPACING.md,
     right: SPACING.md,
     bottom: 200,
-    backgroundColor: COLORS.background,
-    borderRadius: RADIUS.md,
     overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 4,
   },
   dismiss: {
     position: 'absolute',

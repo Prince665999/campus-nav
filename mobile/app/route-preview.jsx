@@ -32,6 +32,7 @@ import {
 import { router, Stack } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GreenScreen } from '@/components/GreenScreen';
 import { RouteMap } from '@/components/MapView';
 import { IndoorMapView } from '@/components/IndoorMapView';
 import { RouteSummary } from '@/components/RouteSummary';
@@ -47,7 +48,8 @@ import {
 } from '@/utils/indoorRoute';
 import { t } from '@/i18n';
 import { estimateWalkingSeconds, formatDistance } from '@/utils/format';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { BAR_RADIUS, BOTTOM_PANEL, CARD, GRADIENTS, PRIMARY_BUTTON } from '@/constants/surfaces';
 
 export default function RoutePreviewScreen() {
   const insets = useSafeAreaInsets();
@@ -197,9 +199,11 @@ export default function RoutePreviewScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('route.title') }} />
-        <View style={styles.state}>
-          <ActivityIndicator color={COLORS.textMuted} />
-        </View>
+        <GreenScreen>
+          <View style={styles.state}>
+            <ActivityIndicator color={COLORS.textMuted} />
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -209,24 +213,26 @@ export default function RoutePreviewScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('route.title') }} />
-        <View style={styles.state}>
-          <Text style={styles.stateTitle}>
-            {t('route.locationTooFarTitle')}
-          </Text>
-          <Text style={styles.stateBody}>
-            {t('route.locationTooFarBody')}
-          </Text>
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={() => setDoorPickerOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel={t('route.locationTooFarButton')}
-          >
-            <Text style={styles.primaryButtonText}>
-              {t('route.locationTooFarButton')}
+        <GreenScreen>
+          <View style={styles.state}>
+            <Text style={styles.stateTitle}>
+              {t('route.locationTooFarTitle')}
             </Text>
-          </TouchableOpacity>
-        </View>
+            <Text style={styles.stateBody}>
+              {t('route.locationTooFarBody')}
+            </Text>
+            <TouchableOpacity
+              style={styles.primaryButton}
+              onPress={() => setDoorPickerOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel={t('route.locationTooFarButton')}
+            >
+              <Text style={styles.primaryButtonText}>
+                {t('route.locationTooFarButton')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </GreenScreen>
 
         <DoorPickerSheet
           visible={doorPickerOpen}
@@ -243,11 +249,13 @@ export default function RoutePreviewScreen() {
     return (
       <>
         <Stack.Screen options={{ title: t('route.title') }} />
-        <View style={styles.state}>
-          <Text style={styles.errorText}>
-            {error?.message || t('route.noRoute')}
-          </Text>
-        </View>
+        <GreenScreen>
+          <View style={styles.state}>
+            <Text style={styles.errorText}>
+              {error?.message || t('route.noRoute')}
+            </Text>
+          </View>
+        </GreenScreen>
       </>
     );
   }
@@ -280,7 +288,7 @@ export default function RoutePreviewScreen() {
   return (
     <>
       <Stack.Screen options={{ title: t('route.title') }} />
-      <View style={styles.container}>
+      <GreenScreen flat>
         {showIndoorMap ? (
           <IndoorMapView
             buildingName={indoorBuilding}
@@ -345,18 +353,16 @@ export default function RoutePreviewScreen() {
             </Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </GreenScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
   state: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.backgroundSubtle,
     padding: SPACING.xl,
   },
   stateTitle: {
@@ -379,14 +385,27 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     padding: SPACING.lg,
   },
-  map: { height: 280 },
-  body: { flex: 1 },
-  bodyContent: { paddingBottom: 32 },
+  // The rounded panel below covers the last BAR_RADIUS of the map.
+  map: { height: 280 + BAR_RADIUS },
+  body: {
+    ...GRADIENTS.page,
+    flex: 1,
+    // Overlaps the bottom of the map, with the tab bar's rounded corners.
+    marginTop: -BAR_RADIUS,
+    borderTopLeftRadius: BAR_RADIUS,
+    borderTopRightRadius: BAR_RADIUS,
+    backgroundColor: COLORS.backgroundSubtle,
+  },
+  bodyContent: {
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.lg + BAR_RADIUS,
+  },
   section: {
+    ...CARD,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.md,
   },
   sectionTitle: {
     fontSize: FONT_SIZE.small,
@@ -404,17 +423,15 @@ const styles = StyleSheet.create({
     paddingTop: 2,
   },
   stepText: { flex: 1, color: COLORS.text, fontSize: 15, lineHeight: 22 },
-  narrationText: { color: '#374151', fontSize: 16, lineHeight: 24 },
+  narrationText: { color: COLORS.text, fontSize: 16, lineHeight: 24 },
   footer: {
+    ...BOTTOM_PANEL,
     paddingTop: 16,
     paddingHorizontal: 16,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borderSubtle,
-    backgroundColor: COLORS.background,
+    marginTop: -BAR_RADIUS,
   },
   primaryButton: {
-    backgroundColor: COLORS.primaryDark,
-    borderRadius: RADIUS.md,
+    ...PRIMARY_BUTTON,
     paddingVertical: 16,
     paddingHorizontal: SPACING.xl,
     minHeight: TOUCH.minHeight,

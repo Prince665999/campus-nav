@@ -15,10 +15,11 @@ import {
   View,
 } from 'react-native';
 
-import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { CARD, CARD_RADIUS } from '@/constants/surfaces';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const CARD_WIDTH = SCREEN_WIDTH - SPACING.lg * 2;
+const CARD_WIDTH = SCREEN_WIDTH - SPACING.md * 2;
 const CARD_HEIGHT = Math.round(CARD_WIDTH * 0.65);
 
 export function PhotoCarousel({ photos }) {
@@ -38,6 +39,7 @@ export function PhotoCarousel({ photos }) {
           {photos.map((photo, i) => (
             <TouchableOpacity
               key={photo.id}
+              style={styles.cardShadow}
               onPress={() => setOpenIndex(i)}
               activeOpacity={0.85}
               accessibilityRole="imagebutton"
@@ -90,9 +92,7 @@ export function PhotoCarousel({ photos }) {
 
 const styles = StyleSheet.create({
   container: {
-    paddingVertical: SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    paddingBottom: SPACING.lg,
   },
   sectionTitle: {
     fontSize: FONT_SIZE.small,
@@ -101,17 +101,17 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: SPACING.sm,
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.md,
   },
   scroll: {
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.md,
     gap: SPACING.md,
   },
   card: {
     width: CARD_WIDTH,
     height: CARD_HEIGHT,
-    borderRadius: RADIUS.md,
     backgroundColor: COLORS.borderSubtle,
+    borderRadius: CARD_RADIUS,
   },
   modalBg: {
     flex: 1,
@@ -141,4 +141,5 @@ const styles = StyleSheet.create({
     color: '#d1d5db',
     fontSize: 13,
   },
+  cardShadow: { ...CARD, width: CARD_WIDTH },
 });

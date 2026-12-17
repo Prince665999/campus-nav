@@ -25,7 +25,8 @@ import {
 
 import { t } from '@/i18n';
 import { listPrograms, listYearsForProgram } from '@/services/timetable';
-import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING } from '@/constants/theme';
+import { FIELD, OPTION, OPTION_SELECTED } from '@/constants/surfaces';
 
 export function ProgramYearPicker({ onSelect, selectedProgramYearId = null }) {
   const [programs, setPrograms] = useState([]);
@@ -249,8 +250,16 @@ export function ProgramYearPicker({ onSelect, selectedProgramYearId = null }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, minHeight: 0 },
-  content: { paddingBottom: SPACING.lg },
+  container: {
+    flex: 1,
+    minHeight: 0,
+    // Wider than its parent, so the sides do not cut off the shadows.
+    marginHorizontal: -SPACING.md,
+  },
+  content: {
+    paddingBottom: SPACING.lg,
+    paddingHorizontal: SPACING.md,
+  },
   stepLabel: {
     fontSize: FONT_SIZE.small,
     color: COLORS.textMuted,
@@ -263,18 +272,15 @@ const styles = StyleSheet.create({
     marginTop: SPACING.lg,
   },
   searchInput: {
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.sm,
+    ...FIELD,
     paddingHorizontal: SPACING.md,
     paddingVertical: 10,
     fontSize: FONT_SIZE.body,
     color: COLORS.text,
-    marginBottom: SPACING.sm,
+    marginBottom: SPACING.md,
   },
   list: {
-    gap: SPACING.sm,
+    gap: SPACING.sm + 2,
   },
   noMatchText: {
     fontSize: FONT_SIZE.body,
@@ -283,16 +289,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   option: {
+    ...OPTION,
     paddingHorizontal: SPACING.md,
     paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.sm,
-    backgroundColor: COLORS.background,
   },
   optionSelected: {
-    backgroundColor: COLORS.primaryDark,
-    borderColor: COLORS.primaryDark,
+    ...OPTION_SELECTED,
   },
   optionText: {
     fontSize: FONT_SIZE.body,
@@ -308,7 +310,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   optionSubtextSelected: {
-    color: '#cbd5e1',
+    color: '#dcefe2',
   },
   state: {
     flex: 1,

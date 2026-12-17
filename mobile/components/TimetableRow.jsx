@@ -5,8 +5,8 @@
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 
-import { TIMETABLE_COLORS } from '@/constants/timetable';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { CARD } from '@/constants/surfaces';
 
 export function TimetableRow({ entry, onPress }) {
   const hasVenuePlace = entry.venue_place_id != null;
@@ -69,13 +69,14 @@ export function TimetableRow({ entry, onPress }) {
 
 const styles = StyleSheet.create({
   row: {
+    ...CARD,
     flexDirection: 'row',
     paddingHorizontal: SPACING.md,
-    paddingVertical: 12,
     minHeight: TOUCH.minHeight,
-    borderBottomWidth: 1,
-    borderBottomColor: TIMETABLE_COLORS.rowBorder,
     alignItems: 'flex-start',
+    paddingVertical: 14,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.sm + 4,
   },
   timeCol: {
     width: 60,
@@ -84,7 +85,7 @@ const styles = StyleSheet.create({
   startTime: {
     fontSize: FONT_SIZE.body,
     fontWeight: '600',
-    color: TIMETABLE_COLORS.timeColumn,
+    color: COLORS.primary,
   },
   endTime: {
     fontSize: FONT_SIZE.small,
@@ -95,21 +96,21 @@ const styles = StyleSheet.create({
   moduleCode: {
     fontSize: FONT_SIZE.body + 1,
     fontWeight: '700',
-    color: TIMETABLE_COLORS.moduleCode,
+    color: COLORS.text,
   },
   moduleName: {
     fontSize: FONT_SIZE.small,
-    color: TIMETABLE_COLORS.moduleName,
+    color: COLORS.textMuted,
     marginTop: 2,
   },
   lecturer: {
     fontSize: FONT_SIZE.small - 1,
-    color: TIMETABLE_COLORS.lecturer,
+    color: COLORS.textFaint,
     marginTop: 4,
   },
   venue: {
     fontSize: FONT_SIZE.small,
-    color: TIMETABLE_COLORS.venue,
+    color: COLORS.primary,
     fontWeight: '600',
     marginTop: 4,
   },

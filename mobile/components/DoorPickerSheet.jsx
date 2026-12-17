@@ -28,7 +28,8 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { listIndoorDoors } from '@/services/api';
 import { t } from '@/i18n';
 import { formatPlaceName, placeLocationLine, searchableText } from '@/utils/placeLabel';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { FIELD, GRADIENTS, HERO_RADIUS, OPTION, SHADOWS } from '@/constants/surfaces';
 
 export function DoorPickerSheet({
   visible,
@@ -86,31 +87,31 @@ export function DoorPickerSheet({
       animationType="slide"
       onRequestClose={onCancel}
     >
-      <View
-        style={[styles.container, { paddingTop: insets.top + SPACING.md }]}
-      >
-        <View style={styles.header}>
-          <Text style={styles.title}>{t('start.doorPickerTitle')}</Text>
-          <TouchableOpacity
-            onPress={onCancel}
-            style={styles.closeButton}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.cancel')}
-          >
-            <MaterialIcons name="close" size={22} color={COLORS.textMuted} />
-          </TouchableOpacity>
-        </View>
+      <View style={styles.container}>
+        <View style={[styles.hero, { paddingTop: insets.top + SPACING.md }]}>
+          <View style={styles.header}>
+            <Text style={styles.title}>{t('start.doorPickerTitle')}</Text>
+            <TouchableOpacity
+              onPress={onCancel}
+              style={styles.closeButton}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.cancel')}
+            >
+              <MaterialIcons name="close" size={22} color="#ffffff" />
+            </TouchableOpacity>
+          </View>
 
-        <TextInput
-          style={styles.searchInput}
-          value={search}
-          onChangeText={setSearch}
-          placeholder={t('start.doorPickerSearchPlaceholder')}
-          placeholderTextColor={COLORS.textFaint}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-        />
+          <TextInput
+            style={styles.searchInput}
+            value={search}
+            onChangeText={setSearch}
+            placeholder={t('start.doorPickerSearchPlaceholder')}
+            placeholderTextColor={COLORS.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+        </View>
 
         {error ? (
           <View style={styles.state}>
@@ -160,8 +161,9 @@ export function DoorPickerSheet({
 
 const styles = StyleSheet.create({
   container: {
+    ...GRADIENTS.page,
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.backgroundSubtle,
   },
   header: {
     flexDirection: 'row',
@@ -170,7 +172,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.md,
     paddingBottom: SPACING.md,
   },
-  title: { fontSize: FONT_SIZE.title, fontWeight: '700', color: COLORS.text },
+  title: {
+    fontSize: FONT_SIZE.title,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
   closeButton: {
     padding: 6,
     minWidth: TOUCH.minWidth,
@@ -179,16 +185,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   searchInput: {
+    ...FIELD,
     marginHorizontal: SPACING.md,
-    backgroundColor: COLORS.backgroundSubtle,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.sm,
     paddingHorizontal: SPACING.md,
     paddingVertical: 10,
     fontSize: FONT_SIZE.body,
     color: COLORS.text,
-    marginBottom: SPACING.sm,
+    boxShadow: SHADOWS.search,
+    minHeight: TOUCH.minHeight,
   },
   error: {
     color: COLORS.danger,
@@ -206,14 +210,18 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.body,
     textAlign: 'center',
   },
-  listContent: { paddingBottom: SPACING.lg },
+  listContent: {
+    paddingBottom: SPACING.lg,
+    paddingTop: SPACING.md,
+  },
   row: {
+    ...OPTION,
     paddingHorizontal: SPACING.md,
     paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
     minHeight: TOUCH.minHeight,
     justifyContent: 'center',
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.sm + 2,
   },
   rowText: { flex: 1 },
   rowName: {
@@ -225,6 +233,16 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.small,
     color: COLORS.textMuted,
     marginTop: 2,
+  },
+  // The green area at the top, like the one on Home.
+  hero: {
+    zIndex: 1,
+    paddingBottom: SPACING.md + SPACING.xs,
+    borderBottomLeftRadius: HERO_RADIUS,
+    borderBottomRightRadius: HERO_RADIUS,
+    backgroundColor: COLORS.primaryDark,
+    ...GRADIENTS.hero,
+    boxShadow: SHADOWS.hero,
   },
 });
 

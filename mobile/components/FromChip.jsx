@@ -4,13 +4,14 @@
 // starting-point sheet, where the student can change it.
 //
 // `onGreen` is for the Home screen, where the chip sits on the green area:
-// see-through with white text. Other screens keep the normal look.
+// see-through with white text. Elsewhere it is a raised white chip.
 
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import { t } from '@/i18n';
 import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { GRADIENTS, SHADOWS } from '@/constants/surfaces';
 
 export function FromChip({ start, onPress, onGreen = false }) {
   const iconColor = onGreen ? '#ffffff' : COLORS.textMuted;
@@ -28,7 +29,7 @@ export function FromChip({ start, onPress, onGreen = false }) {
   return (
     <View style={styles.wrapper}>
       <TouchableOpacity
-        style={[styles.chip, onGreen && styles.chipOnGreen]}
+        style={[styles.chip, onGreen ? styles.chipOnGreen : styles.chipRaised]}
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -73,6 +74,12 @@ const styles = StyleSheet.create({
     height: 32,
     minHeight: 32,
     maxWidth: '100%',
+  },
+  chipRaised: {
+    backgroundColor: COLORS.background,
+    borderColor: 'transparent',
+    ...GRADIENTS.chip,
+    boxShadow: SHADOWS.chip,
   },
   chipOnGreen: {
     backgroundColor: 'rgba(255, 255, 255, 0.14)',

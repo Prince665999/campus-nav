@@ -19,7 +19,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import { t } from '@/i18n';
-import { COLORS, FONT_SIZE, RADIUS, SPACING, TOUCH } from '@/constants/theme';
+import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { PRIMARY_BUTTON, SECONDARY_BUTTON, SHEET } from '@/constants/surfaces';
 
 export function AreYouInsideSheet({
   visible,
@@ -105,9 +106,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: COLORS.background,
-    borderTopLeftRadius: RADIUS.lg,
-    borderTopRightRadius: RADIUS.lg,
+    ...SHEET,
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.md,
   },
@@ -144,16 +143,19 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 14,
     minHeight: TOUCH.minHeight,
-    borderRadius: RADIUS.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  yesButton: { backgroundColor: COLORS.primaryDark },
+  yesButton: {
+    ...PRIMARY_BUTTON,
+  },
   noButton: {
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    ...SECONDARY_BUTTON,
   },
   yesText: { color: '#ffffff', fontSize: 16, fontWeight: '600' },
-  noText: { color: COLORS.text, fontSize: 16, fontWeight: '600' },
+  noText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
 });
