@@ -1,10 +1,10 @@
-// One result row in the search results, or in the recents or
-// favorites list on Home.
+// One result card in the search and category results on Home.
 
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 
 import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
+import { CARD } from '@/constants/surfaces';
 import { ICONS } from '@/constants/icons';
 import { formatPlaceName, placeLocationLine } from '@/utils/placeLabel';
 
@@ -58,14 +58,14 @@ function prettifyCategory(category) {
 
 const styles = StyleSheet.create({
   card: {
+    ...CARD,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.background,
     paddingHorizontal: SPACING.md,
     paddingVertical: 14,
     minHeight: TOUCH.minHeight,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.sm + 4,
   },
   body: { flex: 1 },
   name: {

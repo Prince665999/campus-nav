@@ -42,7 +42,7 @@ import { pickHomePlaces } from '@/utils/homePlaces';
 import { t } from '@/i18n';
 import { SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '@/constants/config';
 import { COLORS, FONT_SIZE, SPACING, TOUCH } from '@/constants/theme';
-import { GRADIENTS, HERO_RADIUS, SHADOWS } from '@/constants/surfaces';
+import { BAR_RADIUS, GRADIENTS, HERO_RADIUS, SHADOWS } from '@/constants/surfaces';
 
 const BANNER_WINDOW_S = 30 * 60;
 const BANNER_TICK_MS = 60 * 1000;
@@ -626,7 +626,11 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.body,
     textAlign: 'center',
   },
-  listContent: { paddingBottom: 32 },
+  listContent: {
+    paddingTop: SPACING.sm,
+    // The tab bar overlaps the end of the list.
+    paddingBottom: SPACING.xl + BAR_RADIUS,
+  },
 });
 
 
