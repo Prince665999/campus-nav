@@ -89,10 +89,14 @@ export function polygonLabelPoint(ring) {
   if (pts.length === 0) return null;
 
   // Flatten lat/lon to a local x/y so distances and angles are right.
+  // Measure from the first corner: with whole coordinates (about 33.4, -8.9)
+  // the centre-of-mass sums lose so much precision that the centre can land
+  // metres away, outside the room. Small numbers keep it exact.
+  const [lon0, lat0] = pts[0];
   const meanLat = pts.reduce((s, p) => s + p[1], 0) / pts.length;
   const kx = Math.cos((meanLat * Math.PI) / 180);
-  const poly = pts.map(([lon, lat]) => [lon * kx, lat]);
-  const back = ([x, y]) => [x / kx, y];
+  const poly = pts.map(([lon, lat]) => [(lon - lon0) * kx, lat - lat0]);
+  const back = ([x, y]) => [x / kx + lon0, y + lat0];
 
   const average = () =>
     back([

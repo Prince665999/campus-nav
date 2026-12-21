@@ -8,7 +8,7 @@
 //      light grey, room names as labels.
 //   3. Draws the indoor route: solid on the current floor, faint
 //      dashed on other floors.
-//   4. Marks the destination with a red dot.
+//   4. Marks the destination with a red dot and a pulsing location pin.
 //   5. Shows a "you are here" dot on the current step's point, when
 //      the displayed floor matches the current step's floor.
 //   6. Shows a floor switcher on the right edge if the settings
@@ -57,8 +57,10 @@ import {
   LineLayer,
   SymbolLayer,
   CircleLayer,
+  MarkerView,
 } from '@maplibre/maplibre-react-native';
 
+import { PulsingPin } from '@/components/PulsingPin';
 import { getIndoorAreas } from '@/services/api';
 import { useSettings } from '@/context/SettingsContext';
 import { bearingDeg, haversineM } from '@/utils/geo';
@@ -1013,6 +1015,17 @@ export function IndoorMapView({
               }}
             />
           </ShapeSource>
+        ) : null}
+
+        {/* The pulsing location pin, its tip on the destination dot. */}
+        {destination ? (
+          <MarkerView
+            coordinate={[destination.lon, destination.lat]}
+            anchor={{ x: 0.5, y: 1 }}
+            allowOverlap
+          >
+            <PulsingPin />
+          </MarkerView>
         ) : null}
 
         {showYouAreHere ? (

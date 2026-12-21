@@ -54,3 +54,26 @@ describe('polygonLabelPoint', () => {
     expect(near(line[0], 2) && near(line[1], 0)).toBe(true);
   });
 });
+
+describe('polygonLabelPoint with real campus coordinates', () => {
+  // Room 001-A in the administration block basement, as the backend sends it.
+  // Before the fix the rounding of these large numbers pushed the centre out
+  // of the room, and the name ended up at a different spot in every room.
+  const room = [
+    [33.41622686919, -8.94170977844],
+    [33.41622578334, -8.94177387893],
+    [33.41623662785, -8.94177405847],
+    [33.4162495584, -8.94177413962],
+    [33.41625004157, -8.94170995918],
+  ];
+
+  test('the name sits at the centre of the room', () => {
+    const p = polygonLabelPoint(room);
+    // The room's corners are (almost) a rectangle, so its centre is the
+    // middle of its diagonals.
+    const midLon = (room[0][0] + room[3][0]) / 2;
+    const midLat = (room[0][1] + room[3][1]) / 2;
+    expect(Math.abs(p[0] - midLon)).toBeLessThan(2e-6); // about 20 cm
+    expect(Math.abs(p[1] - midLat)).toBeLessThan(2e-6);
+  });
+});
