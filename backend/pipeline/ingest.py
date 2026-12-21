@@ -121,7 +121,10 @@ def _pick_adoptions(new_rows, stale_rows):
     """Pair each new place with the stale place it replaced.
     Returns a list of (old_row, new_row)."""
     def key(r):
-        return (r.kind, _norm(r.name), _norm(r.building_name), str(r.level or ""))
+        # A QR point is never the same place as a door/room that shares its
+        # name, so the QR flag is part of the key.
+        return (r.kind, _norm(r.name), _norm(r.building_name), str(r.level or ""),
+                r.category == QR_CATEGORY)
 
     def dist(a, b):
         return haversine_m(a.lat, a.lon, b.lat, b.lon)
@@ -154,6 +157,7 @@ def _pick_adoptions(new_rows, stale_rows):
         cand_map[new.id] = [
             s for s in stale_rows
             if s.id not in taken and s.kind == new.kind
+            and s.category != QR_CATEGORY
             and _norm(s.building_name) == _norm(new.building_name)
             and str(s.level or "") == str(new.level or "")
             and dist(s, new) <= _ADOPT_SAME_SPOT_M
@@ -525,6 +529,10 @@ def ingest_indoor_places(nodes, ways, session, seen=None):
         existing.lat = node["lat"]
         existing.lon = node["lon"]
         existing.kind = "indoor"
+        # A door is never a QR point. Clears a "qr" category that an old
+        # row may have carried over (it hid the room from search).
+        if existing.category == QR_CATEGORY:
+            existing.category = None
         existing.building_name = building_name
         existing.level = level
         existing.room_name = room_name
@@ -638,6 +646,8 @@ def ingest_indoor_places(nodes, ways, session, seen=None):
         existing.lat = node["lat"]
         existing.lon = node["lon"]
         existing.kind = "entrance"
+        if existing.category == QR_CATEGORY:
+            existing.category = None
         existing.building_name = building_name
         existing.level = level
         existing.ref = tags.get("ref") or existing.ref
